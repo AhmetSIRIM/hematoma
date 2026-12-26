@@ -212,8 +212,8 @@ priv fn settle_repeated_ids(ids: SortedIds, mut places: Vec<u32>, kinds: [Object
     }
     let seen = [0u64; 4]
     let next: u64 = 0
-    for i in 0..repeated_ids.len() {
-        let first = repeated_ids[i].first.to_u64()
+    for repeated in mut repeated_ids {
+        let first = repeated.first.to_u64()
         while next < first {
             seen[Shape.kind_code(kinds[places[next].to_u64()])] += 1
             next += 1
@@ -225,7 +225,7 @@ priv fn settle_repeated_ids(ids: SortedIds, mut places: Vec<u32>, kinds: [Object
         }
         let before = seen[code]
         let found = place_shark_finds(totals[code], before, before + end - first)
-        repeated_ids[i].found = (first + found - before).to_u32()
+        repeated.found = (first + found - before).to_u32()
     }
     repeated_ids
 }
