@@ -1,0 +1,17 @@
+namespace hematoma
+
+/// How many objects and GC roots of each kind the heap dump holds, one per line.
+pub fn summary_of(index: hprof.HeapIndex) -> str {
+    let text = "Classes: ${index.objects.count(.Class)}\n"
+    text.push("Instances: ${index.objects.count(.Instance)}\n")
+    text.push("Object arrays: ${index.objects.count(.ObjectArray)}\n")
+    text.push("Primitive arrays: ${index.objects.count(.PrimitiveArray)}\n")
+    text.push("GC roots: ${index.roots.len()}\n")
+    for kind in hprof.ROOT_KINDS {
+        let count = index.roots.count { root => root.kind == kind }
+        if count > 0 {
+            text.push("  ${kind.name()}: $count\n")
+        }
+    }
+    text
+}

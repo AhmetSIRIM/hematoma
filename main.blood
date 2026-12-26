@@ -1,14 +1,36 @@
 namespace hematoma
 
-const USAGE: str = "usage: hematoma <command> <file.hprof>"
+const USAGE: str = "usage: hematoma summary <file.hprof>"
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(USAGE)
-    2
+/// Exit codes: 0 when all is well, 1 when a file cannot be read or is damaged, 2 for wrong usage.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    run(std.os.args())
 }
 
-test "a call without a command fails" {
-    provide { std.sys.Host } {
-        assert main() == 2
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 2 || args[0] != "summary" {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
     }
+    let path = args[1]
+    try {
+        let summary = read_summary(path)?
+        std.sys.Stdio.write_out(summary)?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("hematoma: cannot write the answer: $kind")
+            1
+        }
+        e => {
+            std.sys.Stdio.eprintln("hematoma: $path: $e")
+            1
+        }
+    }
+}
+
+priv fn read_summary(path: str) -> str needs { std.sys.Fs } fails { hprof.DumpError } {
+    let file = hprof.HeapFile.open(path)?
+    defer hprof.HeapFile.close(move file)
+    summary_of(hprof.HeapIndex.read(mut file)?)
 }
