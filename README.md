@@ -16,7 +16,8 @@ The exit code is 0 when all is well, 1 when the file cannot be read or is damage
 ## How it is built
 
 - `hprof/` reads a heap dump once, from front to back, into an index with a small number for every object,
-  class and name. Field values and texts stay in the file and are read when they are needed.
+  class and name. Texts, and the values of instances and arrays, stay in the file and are read when they are
+  needed. The values of static fields are kept in memory.
 - The folder above it holds the commands.
 
 A heap dump is untrusted input, so every length in it is checked before it is used.
@@ -26,3 +27,5 @@ A heap dump is untrusted input, so every length in it is checked before it is us
 - Files over 4 GiB are refused, because positions are kept in 32 bits to save memory.
 - Ids of 1 or 2 bytes are refused. No known runtime writes them, and Shark's index does not support them either.
 - A dump where the parents of a class lead back to it is refused. Shark would follow them forever.
+- Three kinds of broken records are read differently: heap info in a dump with 8-byte ids, instance fields of
+  an unknown type, and arrays whose size in bytes does not fit in 32 bits.
