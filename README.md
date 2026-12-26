@@ -45,6 +45,8 @@ A heap dump is untrusted input, so every length in it is checked before it is us
 - Ids of 1 or 2 bytes are refused. No known runtime writes them, and Shark's index does not support them either.
 - A dump where the parents of a class lead back to it is refused. Shark would follow them forever. So is a class
   with thousands of parents, which no real app has.
+- For a path of many thousands of objects, or strings nested that deep, Shark runs out of stack. `paths/` gives the
+  answer.
 
 These hold for `inspect/`:
 
@@ -68,8 +70,9 @@ The rest matters only for dumps that no known runtime writes:
   class. `inspect/` fails there, and `paths/` does for an array of such a class.
 - When a map, a message queue or a list of new activities leads back to itself, `paths/` ends it there. Shark would
   follow it forever.
-- `paths/` fails for a dump whose collections share their entries in so many ways that following them would take hours.
-  The limit grows with the size of the file, and real dumps stay far below it.
+- `paths/` fails for a dump whose collections share their entries so much that following them takes many more steps
+  than the file has room for references. Shark follows them all, which can take very long. The limit grows with the
+  size of the file, and real dumps stay far below it.
 - In a desktop dump, a class name that mixes `/` and `.` is not taken for the Android class of that name.
 
 ## License
