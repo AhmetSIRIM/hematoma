@@ -8,7 +8,21 @@ struct ComponentInspector {
     manager_context: heap.FieldKey
     outer_context: heap.FieldKey
     /// Read when the first service is met: without one, Shark does not look for them.
-    alive_services: Option<Vec<u64>>
+    alive_services: Option<Result<Vec<u64>, heap.HeapError>>
+}
+
+/// What the label for a field with a context is made of. Fields of a damaged dump can share one long
+/// name, so the text is only put together for a label that is new.
+@derive(Copy, Eq, Hash)
+priv struct ContextLabel {
+    /// The index of the name of the field.
+    field: u32
+    /// The index of the name of the class of the context.
+    class: Option<u32>
+    /// The same for the component that it wraps, or `None` when it wraps none.
+    wrapped_class: Option<u32>
+    is_activity: bool
+    is_destroyed: Option<bool>
 }
 
 pub fn ComponentInspector.new(mut heap: heap.Heap) -> ComponentInspector needs { std.sys.Fs } fails { heap.HeapError } {
@@ -36,10 +50,14 @@ pub fn ComponentInspector.add_activity(components: ComponentInspector, mut heap:
 
 pub fn ComponentInspector.add_service(mut components: ComponentInspector, mut heap: heap.Heap, service: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     if components.alive_services.is_none() {
-        components.alive_services = .Some(leaks.alive_service_ids(mut heap)?)
+        components.alive_services = .Some(try leaks.alive_service_ids(mut heap))
     }
-    let id = heap.id(service)
-    if components.alive_services is .Some(alive) && (try alive.binary_search(id)).is_ok() {
+    let is_alive = match components.alive_services {
+        .Some(.Ok(alive)) => (try alive.binary_search(heap.id(service))).is_ok()
+        .Some(.Err(why)) => fail why.clone()
+        .None => false
+    }
+    if is_alive {
         findings.not_leaking("Service held by ActivityThread")?
     } else {
         findings.leaking("Service not held by ActivityThread")?
@@ -49,6 +67,7 @@ pub fn ComponentInspector.add_service(mut components: ComponentInspector, mut he
 /// Adds a label for each field that leads to a context.
 pub fn ComponentInspector.add_context_fields(components: ComponentInspector, mut heap: heap.Heap, mut contexts: leaks.AndroidContexts, mut profiles: ClassProfiles, instance: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     let class = heap.class_of(instance)?
+    let labels: Set<ContextLabel> = Set.new()
     let all_len = profiles.of(heap, class).values_len
     let declaring = profiles.of(heap, class).with_references
     while declaring != hprof.NONE {
@@ -58,7 +77,7 @@ pub fn ComponentInspector.add_context_fields(components: ComponentInspector, mut
             let field = heap.index.classes.fields(declaring)[i]
             if field.value_type is .Reference {
                 let place = heap.FieldPlace { declaring, name: field.name, offset, value_type: field.value_type }
-                components.add_context_field(mut heap, mut contexts, mut profiles, instance, place, mut findings)?
+                components.add_context_field(mut heap, mut contexts, mut profiles, instance, place, mut labels, mut findings)?
             }
             offset += field.value_type.size(heap.index.header.id_size).to_u32()
         }
@@ -66,7 +85,7 @@ pub fn ComponentInspector.add_context_fields(components: ComponentInspector, mut
     }
 }
 
-priv fn ComponentInspector.add_context_field(components: ComponentInspector, mut heap: heap.Heap, mut contexts: leaks.AndroidContexts, mut profiles: ClassProfiles, instance: u32, place: heap.FieldPlace, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+priv fn ComponentInspector.add_context_field(components: ComponentInspector, mut heap: heap.Heap, mut contexts: leaks.AndroidContexts, mut profiles: ClassProfiles, instance: u32, place: heap.FieldPlace, mut labels: Set<ContextLabel>, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     let .Some(context) = heap.target_instance(heap.value_in(instance, place)?)? else { return }
     let profile = profiles.of(heap, heap.class_of(context)?)
     if !profile.is_context {
@@ -74,21 +93,37 @@ priv fn ComponentInspector.add_context_field(components: ComponentInspector, mut
         profiles.check(profile.search_failure)?
         return
     }
-    let text = "${heap.field_name(place)?} instance of ${heap.class_name_of(context)?}"
-    let .Some(component) = contexts.component(mut heap, context)? else {
-        findings.label(text)?
+    let component = contexts.component(mut heap, context)?
+    let is_activity = false
+    let is_destroyed: Option<bool> = .None
+    let wrapped: Option<u32> = .None
+    if component is .Some(found) {
+        is_activity = heap.is_instance_of(found, components.activity)?
+        if is_activity && heap.get(found, components.destroyed)? is .Some(value) {
+            is_destroyed = value.as_bool()
+        }
+        if contexts.is_wrapper(heap, context)? {
+            wrapped = .Some(heap.class_of(found)?)
+        }
+    }
+    let label = ContextLabel {
+        field: place.name
+        class: heap.index.classes.name(heap.class_of(context)?)
+        wrapped_class: if wrapped is .Some(class) { heap.index.classes.name(class) } else { .None }
+        is_activity
+        is_destroyed
+    }
+    if !labels.insert(label) {
         return
     }
-    let is_wrapped = contexts.is_wrapper(heap, context)?
-    if heap.is_instance_of(component, components.activity)? {
-        if is_wrapped {
-            text.push(", wrapping activity ${heap.class_name_of(component)?}")
-        }
-        let is_destroyed = if heap.get(component, components.destroyed)? is .Some(value) { value.as_bool() } else { Option<bool>.None }
+    let text = "${heap.field_name(place)?} instance of ${heap.class_name_of(context)?}"
+    if wrapped is .Some(class) {
+        text.push(if is_activity { ", wrapping activity " } else { ", wrapping " })
+        text.push(heap.class_name(class)?)
+    }
+    if is_activity {
         text.push(" with mDestroyed = ")
         text.push(if is_destroyed is .Some(flag) { "$flag" } else { "UNKNOWN" })
-    } else if is_wrapped {
-        text.push(", wrapping ${heap.class_name_of(component)?}")
     }
     findings.label(text)?
 }

@@ -137,8 +137,9 @@ priv fn add_databases(mut heap: heap.Heap, mut entries: Vec<MetadataEntry>) need
         let .Some(config_field) = heap.get(database, config_key)? else { continue }
         let .Some(config) = heap.target_instance(config_field)? else { continue }
         let .Some(label_field) = heap.get(config, label_key)? else { continue }
-        let .Some(label) = heap.string(label_field)? else { continue }
+        let .Some(text) = heap.text(label_field)? else { continue }
         let .Some(pool) = heap.get(database, pool_key)? else { continue }
+        let label = heap.read_text(text)?
         text_len += label.len()
         if text_len > MAX_TEXT_LEN {
             fail .TooMuchText(heap.id(database))

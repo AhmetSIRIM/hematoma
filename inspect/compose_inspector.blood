@@ -28,12 +28,12 @@ pub fn ComposeInspector.add_recomposer(compose: ComposeInspector, mut heap: heap
     let .Some(field) = heap.get(flow, compose.flow_state)? else { return }
     let .Some(state) = heap.target_instance(field)? else { return }
     let .Some(text) = heap.text(heap.need(state, compose.enum_name)?)? else { fail heap.wrong_field(state, compose.enum_name, "a string") }
-    let name = heap.read_text(text)?
-    match name {
-        "ShutDown" | "ShuttingDown" => findings.leaking("Recomposer is in state $name")?
-        "Inactive" | "InactivePendingWork" => findings.label("Recomposer is in state $name")?
-        "PendingWork" | "Idle" => findings.not_leaking("Recomposer is in state $name")?
-        _ => {}
+    if one_of(mut heap, text, ["ShutDown", "ShuttingDown"])? is .Some(name) {
+        findings.leaking("Recomposer is in state $name")?
+    } else if one_of(mut heap, text, ["Inactive", "InactivePendingWork"])? is .Some(name) {
+        findings.label("Recomposer is in state $name")?
+    } else if one_of(mut heap, text, ["PendingWork", "Idle"])? is .Some(name) {
+        findings.not_leaking("Recomposer is in state $name")?
     }
 }
 
@@ -57,4 +57,15 @@ pub fn ComposeInspector.add_composition(compose: ComposeInspector, mut heap: hea
         3 => findings.leaking("Composition disposed")?
         state => findings.label("Composition state: $state")?
     }
+}
+
+/// The one of the names that the text is, if any. A damaged dump can share a long text, which is not
+/// read here.
+priv fn one_of(mut heap: heap.Heap, text: heap.JavaText, names: [str]) -> Option<str> needs { std.sys.Fs } fails { heap.HeapError } {
+    for name in names {
+        if heap.is_text(text, name)? {
+            return .Some(name.clone())
+        }
+    }
+    .None
 }

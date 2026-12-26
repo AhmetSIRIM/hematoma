@@ -72,16 +72,23 @@ pub fn ObjectInspector.inspect(mut inspector: ObjectInspector, mut heap: heap.He
 /// Says that LeakCanary watched the object, once for each reference to it.
 priv fn ObjectInspector.add_watch(inspector: ObjectInspector, mut heap: heap.Heap, object: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     let id = heap.id(object)
+    // References can share one long text, which is printed once.
+    let descriptions: Set<Option<heap.JavaText>> = Set.new()
+    let keys: Set<heap.JavaText> = Set.new()
     let place = inspector.by_referent.view_of().partition_point { i => inspector.references[i.to_u64()].referent < id }
     while place < inspector.by_referent.len() {
         let i = inspector.by_referent[place].to_u64()
         if inspector.references[i].referent != id {
             break
         }
-        let description = if inspector.references[i].description is .Some(text) { heap.read_text(text)? } else { "Unknown (legacy)" }
-        let watched = "ObjectWatcher was watching this"
-        findings.leaking(if description.is_empty() { watched } else { "$watched because $description" })?
-        findings.label("key = ${heap.read_text(inspector.references[i].key)?}")?
+        if descriptions.insert(inspector.references[i].description) {
+            let description = if inspector.references[i].description is .Some(text) { heap.read_text(text)? } else { "Unknown (legacy)" }
+            let watched = "ObjectWatcher was watching this"
+            findings.leaking(if description.is_empty() { watched } else { "$watched because $description" })?
+        }
+        if keys.insert(inspector.references[i].key) {
+            findings.label("key = ${heap.read_text(inspector.references[i].key)?}")?
+        }
         if inspector.references[i].watched_millis is .Some(millis) {
             findings.label("watchDurationMillis = $millis")?
         }
