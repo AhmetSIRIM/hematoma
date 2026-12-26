@@ -110,6 +110,25 @@ test "strings and arrays of wrapped values count with all that is inside" {
     ]
 }
 
+test "a size that takes long to work out is worked out once" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.Integer[]", OBJECT, [])
+    let nulls = sample.object_array("java.lang.Integer[]", [0, 0, 0])
+    let text = sample.string("hello")
+    let ids: Vec<u64> = [nulls, sample.object_array("java.lang.Integer[]", [nulls]), text, sample.class_id("p.Item")]
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let sizes = ObjectSizes.new(mut dump)?
+        for id in ids {
+            let object = dump.index.objects.find(id) ?? hprof.NONE
+            let bytes = sizes.whole(mut dump, object)?
+            assert sizes.known.get_cloned(object) == .Some(bytes)
+        }
+    }
+}
+
 test "a string that is its own characters has no size" {
     let sample = phone_sample(4)
     let id = sample.next_id()

@@ -110,7 +110,9 @@ pub fn ObjectSizes.whole(mut sizes: ObjectSizes, mut heap: heap.Heap, object: u3
     }
     while (try walked.pop()) is .Ok((current, size)) {
         bytes = size.own.wrapping_add(size.count.wrapping_mul(bytes))
-        if size.inner.is_some() || heap.index.objects.kind(current) is .Class {
+        // Others are read as quickly as they are found here. An array can hold a long row of nulls.
+        let kind = heap.index.objects.kind(current)
+        if size.inner.is_some() || kind is .Class || kind is .ObjectArray {
             sizes.known.insert(current, bytes)
         }
     }
