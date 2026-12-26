@@ -214,18 +214,18 @@ pub fn IdColumn.sort_distinct(mut ids: IdColumn) {
 
 /// Whether the id is in a column that is in ascending order.
 pub fn IdColumn.has_sorted(ids: IdColumn, id: u64) -> bool {
-    let key = rank_key(id, ids.id_size)
+    let .Some(key) = ids.key_of(id) else { return false }
     let low: u64 = 0
     let high = ids.len()
     while low < high {
         let middle = (low + high) / 2
-        if rank_key(ids.at(middle), ids.id_size) < key {
+        if ids.key_at(middle) < key {
             low = middle + 1
         } else {
             high = middle
         }
     }
-    low < ids.len() && ids.at(low) == id
+    low < ids.len() && ids.key_at(low) == key
 }
 
 /// Keeps only the last of the places that hold the same id.

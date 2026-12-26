@@ -134,3 +134,16 @@ test "sorting distinct ids gives Shark's order without repeats" {
         }
     }
 }
+
+test "a sorted column tells which ids it has" {
+    for ids in [near_ids(500), mixed_ids(8)] {
+        let column = column_of(ids, 8)
+        column.sort_distinct()
+        for id in ids {
+            assert column.has_sorted(id)
+            assert column.has_sorted(id.wrapping_add(1)) == ids.contains(id.wrapping_add(1))
+            assert column.has_sorted(id ^ (1u64 << 63)) == ids.contains(id ^ (1u64 << 63))
+        }
+    }
+    assert !column_of([], 8).has_sorted(0)
+}
