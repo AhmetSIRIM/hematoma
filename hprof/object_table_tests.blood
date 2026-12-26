@@ -39,3 +39,20 @@ test "each object has its own class, however far apart the ids of the classes ar
         }
     }
 }
+
+test "an object that names class 0 gets the class with the id 0, and none when there is no such class" {
+    for has_class_0 in [true, false] {
+        let dump = SampleDump.new(8)
+        dump.open_segment(0x1c)
+        // Its id comes before 0, so the class with the id 0 is not the first one.
+        dump.plain_class(high_id(8), 0)
+        if has_class_0 {
+            dump.plain_class(0, 0)
+        }
+        dump.instance(0x300, 0, b"")
+        dump.close_segment()
+        let index = index_of(dump.bytes)?
+        let expected: Option<u32> = if has_class_0 { .Some(1) } else { .None }
+        assert index.objects.class(index.objects.find(0x300) ?? NONE) == expected
+    }
+}
