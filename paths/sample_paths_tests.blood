@@ -84,12 +84,13 @@ fn link_text(mut dump: heap.Heap, link: PathLink) -> str needs { std.sys.Fs } fa
         .Root { root, library_leak } => "${root.kind.name()}${if library_leak.is_some() { "?" } else { "" }}"
         .Reference(reference) => {
             let class = dump.class_name(reference.class)?
+            let name = reference.read_name(mut dump)?
             let mark = if reference.library_leak.is_some() { "?" } else { "" }
             match reference.kind {
-                .InstanceField => " -> $class.${reference.name}$mark"
-                .StaticField => " -> static $class.${reference.name}$mark"
+                .InstanceField => " -> $class.$name$mark"
+                .StaticField => " -> static $class.$name$mark"
                 .Local => " -> $class<local>$mark"
-                .ArrayEntry => " -> $class[${reference.name}]$mark"
+                .ArrayEntry => " -> $class[$name]$mark"
             }
         }
     }

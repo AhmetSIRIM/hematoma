@@ -14,6 +14,7 @@ pub struct LeakPaths {
     pub tree: DominatorTree
 }
 
+@derive(Copy)
 pub struct PathStep {
     pub object: u32
     /// The place in `steps` of the object before this one, or `None` when a root holds it.
@@ -22,19 +23,20 @@ pub struct PathStep {
 }
 
 /// What holds an object on a path.
+@derive(Copy)
 pub enum PathLink {
     Root { root: hprof.GcRoot, library_leak: Option<u32> }
     Reference { reference: PathReference }
 }
 
+@derive(Copy)
 pub struct PathReference {
     pub kind: ReferenceKind
-    /// The name of the field, or what stands between the brackets of an entry: its number, or the
-    /// key in quotes. Empty for a local variable.
-    pub name: str
     /// The class that declares the field, or the class of the array, collection or thread.
     pub class: u32
     pub library_leak: Option<u32>
+    /// Its name is read when it is printed, because many references can share a long one.
+    origin: ReferenceOrigin
 }
 
 @derive(Copy, Eq)

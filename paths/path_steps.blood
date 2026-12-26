@@ -49,7 +49,7 @@ pub fn path_steps(mut heap: heap.Heap, mut reader: ReferenceReader, paths: PathT
             let root = heap.index.roots.at(start.root.to_u64())
             all.push(PathStep { object, before: .None, link: .Root { root, library_leak: known_leak(start.matcher) } })
         } else if origins[i] is .Some(origin) {
-            all.push(PathStep { object, before: .Some(paths.before[i]), link: .Reference(origin.tell(mut heap)?) })
+            all.push(PathStep { object, before: .Some(paths.before[i]), link: .Reference(origin.on_path()) })
         } else {
             // Only a file that changes while it is read gives other references than before.
             fail .NoObject(heap.id(object))
@@ -62,18 +62,26 @@ priv fn known_leak(matcher: u32) -> Option<u32> {
     if matcher == hprof.NONE { .None } else { .Some(matcher) }
 }
 
-priv fn ReferenceOrigin.tell(origin: ReferenceOrigin, mut heap: heap.Heap) -> PathReference needs { std.sys.Fs } fails { heap.HeapError } {
+priv fn ReferenceOrigin.on_path(origin: ReferenceOrigin) -> PathReference {
     match origin {
-        .InstanceField { declaring, name, matcher } =>
-            PathReference { kind: .InstanceField, name: text_of(mut heap, name)?, class: declaring, library_leak: known_leak(matcher) }
-        .StaticField { declaring, name, matcher } =>
-            PathReference { kind: .StaticField, name: text_of(mut heap, name)?, class: declaring, library_leak: known_leak(matcher) }
-        .Local { class, matcher } => PathReference { kind: .Local, name: "", class, library_leak: known_leak(matcher) }
-        .Entry { class, name } => PathReference { kind: .ArrayEntry, name: name.tell(mut heap)?, class, library_leak: .None }
+        .InstanceField { declaring, matcher, .. } => PathReference { kind: .InstanceField, class: declaring, library_leak: known_leak(matcher), origin }
+        .StaticField { declaring, matcher, .. } => PathReference { kind: .StaticField, class: declaring, library_leak: known_leak(matcher), origin }
+        .Local { class, matcher } => PathReference { kind: .Local, class, library_leak: known_leak(matcher), origin }
+        .Entry { class, .. } => PathReference { kind: .ArrayEntry, class, library_leak: .None, origin }
     }
 }
 
-priv fn EntryName.tell(name: EntryName, mut heap: heap.Heap) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+/// The name of the field, or what stands between the brackets of an entry: its number, or the key
+/// in quotes. Empty for a local variable.
+pub fn PathReference.read_name(reference: PathReference, mut heap: heap.Heap) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    match reference.origin {
+        .InstanceField { name, .. } | .StaticField { name, .. } => text_of(mut heap, name)?
+        .Local { .. } => ""
+        .Entry { name, .. } => name.read(mut heap)?
+    }
+}
+
+priv fn EntryName.read(name: EntryName, mut heap: heap.Heap) -> str needs { std.sys.Fs } fails { heap.HeapError } {
     match name {
         .Index(i) => "$i"
         .Key => "key()"

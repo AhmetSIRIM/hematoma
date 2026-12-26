@@ -110,7 +110,7 @@ priv fn step_text(mut dump: heap.Heap, found: paths.LeakPaths, i: u64, size: pat
                 .Local => "LOCAL"
                 .ArrayEntry => "ARRAY_ENTRY"
             }
-            text.push("  $kind ${dump.class_name(reference.class)?} ${reference.name}")
+            text.push("  $kind ${dump.class_name(reference.class)?} ${reference.read_name(mut dump)?}")
             known = reference.library_leak
         }
     }
