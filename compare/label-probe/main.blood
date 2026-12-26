@@ -1,0 +1,93 @@
+namespace label_probe
+
+/// How much text is collected before it is written.
+const CHUNK_LEN: u64 = 1_048_576
+
+/// Prints the metadata of each heap dump, and the labels and reasons of every object in it that has
+/// any. `compare/LabelOracle.java` prints the same with Shark.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let paths = std.os.args()
+    if paths.is_empty() {
+        std.sys.Stdio.eprintln("usage: label-probe FILE...")
+        return 2
+    }
+    let status: u8 = 0
+    for path in paths {
+        try { print_findings(path)? } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("label-probe: cannot write the answer: $kind")
+                return 1
+            }
+            why => {
+                std.sys.Stdio.eprintln("label-probe: $path: $why")
+                status = 1
+            }
+        }
+    }
+    status
+}
+
+priv fn print_findings(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
+    let parts = path.split("/")
+    std.sys.Stdio.write_out("# ${parts[parts.len() - 1]}\n")?
+    let dump = heap.Heap.open(path)?
+    defer heap.Heap.close(move dump)
+    let references = match try leaks.read_keyed_references(mut dump) {
+        .Ok(found) => found.clone()
+        .Err(why) => {
+            // Without them, Shark fails for the metadata and for each object.
+            std.sys.Stdio.eprintln("references: $why")
+            std.sys.Stdio.write_out("everything fails\n")?
+            return
+        }
+    }
+    match try inspect.read_metadata(mut dump, references) {
+        .Ok(entries) => {
+            for entry in entries {
+                std.sys.Stdio.write_out("${entry.key}: ${entry.value}\n")?
+            }
+        }
+        .Err(why) => {
+            std.sys.Stdio.eprintln("metadata: $why")
+            std.sys.Stdio.write_out("metadata fails\n")?
+        }
+    }
+
+    let inspector = inspect.ObjectInspector.new(mut dump, move references)?
+    let text = ""
+    let kinds: [hprof.ObjectKind; 4] = [.Class, .Instance, .ObjectArray, .PrimitiveArray]
+    for kind in kinds {
+        for i in 0..dump.index.objects.len() {
+            let object = i.to_u32()
+            if dump.index.objects.kind(object) != kind {
+                continue
+            }
+            match try inspector.inspect(mut dump, object) {
+                .Ok(findings) => {
+                    if findings.is_empty() {
+                        continue
+                    }
+                    text.push("${dump.signed_id(object)}\n")
+                    push_all(mut text, "label", findings.labels)
+                    push_all(mut text, "leaking", findings.leaking_reasons)
+                    push_all(mut text, "not leaking", findings.not_leaking_reasons)
+                }
+                .Err(why) => {
+                    std.sys.Stdio.eprintln("${dump.signed_id(object)}: $why")
+                    text.push("${dump.signed_id(object)} fails\n")
+                }
+            }
+            if text.len() > CHUNK_LEN {
+                std.sys.Stdio.write_out(text)?
+                text = ""
+            }
+        }
+    }
+    std.sys.Stdio.write_out(text)?
+}
+
+priv fn push_all(mut text: str, title: str, lines: [str]) {
+    for line in lines {
+        text.push("  $title: $line\n")
+    }
+}
