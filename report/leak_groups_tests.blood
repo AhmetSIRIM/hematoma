@@ -1,0 +1,65 @@
+namespace report
+
+fn sha1(text: str) -> str {
+    std.enc.hex_str(std.crypto.sha1(text))
+}
+
+test "traces with the same suspects are one leak, in the order of the first trace" {
+    let sample = app_sample()
+    let ends = [activity(mut sample, true, 0) for _ in 0..3]
+    // The place in the array is not part of the signature.
+    let items = sample.object_array("java.lang.Object[]", [ends[0], ends[1]])
+    let node = sample.instance("p.Node", [("next", ends[2])])
+    let first = sample.instance("p.Pair", [("a", node), ("b", items)])
+    let start = chain(mut sample, ["p.App"], first)
+    paths.hold(mut sample, start)
+    let analysis = analyzed(sample)?
+    let prefix = "p.Appnext"
+    assert [leak.signature.clone() for leak in analysis.application_leaks] == [
+        sha1("${prefix}p.Pairap.Nodenext"), sha1("${prefix}p.Pairbjava.lang.Object[][x]"),
+    ]
+    assert [leak.traces.len() for leak in analysis.application_leaks] == [1, 2]
+    assert [analysis.short_description(leak) for leak in analysis.application_leaks] == ["App.next", "App.next"]
+    let one = analysis.application_leaks[0].size.bytes
+    assert analysis.application_leaks[1].size.bytes == 2 * one
+    assert analysis.application_leaks[1].size.count == 2
+}
+
+test "suspects start again after an object in use and end at the first leaking one" {
+    let sample = app_sample()
+    let end = activity(mut sample, true, 0)
+    let first = chain(mut sample, ["p.Node", "p.App", "p.Node", "watched", "p.Node"], end)
+    paths.hold(mut sample, first)
+    let analysis = analyzed(sample)?
+    assert analysis.application_leaks[0].signature == sha1("p.Appnextp.Nodenext")
+}
+
+test "a leak without suspects is described by its class" {
+    let sample = app_sample()
+    let end = activity(mut sample, true, 0)
+    paths.root(mut sample, 1, end, 4)
+    let analysis = analyzed(sample)?
+    let leak = analysis.application_leaks[0]
+    assert leak.signature == sha1("")
+    assert analysis.short_description(leak) == "p.Main"
+}
+
+test "a trace has the size of its largest leaking object, and sums wrap around" {
+    let sample = app_sample()
+    let end = activity(mut sample, true, 0)
+    let outer = chain(mut sample, ["watched"], end)
+    paths.hold(mut sample, outer)
+    let analysis = analyzed(sample)?
+    let trace = analysis.application_leaks[0].traces[0]
+    let first = analysis.trace(trace.step).steps[1].to_u64()
+    assert trace.size.count == 2
+    assert analysis.sizes[first] == .Some(trace.size)
+
+    provide { std.sys.Random.Fixed } {
+        let groups = LeakGroups.new()?
+        for _ in 0..2 {
+            groups.add("s", .None, TraceEnd { step: 0, size: paths.RetainedSize { bytes: 2_147_483_647, count: 1 } })
+        }
+        assert groups.leaks[0].size == paths.RetainedSize { bytes: -2, count: 2 }
+    }
+}

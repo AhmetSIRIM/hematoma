@@ -1,0 +1,66 @@
+namespace report
+
+/// What a piece of the report is, for its colour on a terminal.
+@derive(Copy, Eq)
+enum Tone {
+    Plain
+    Title
+    /// A reference that can be the cause of the leak.
+    Suspect
+    Leaking
+    InUse
+    Unknown
+}
+
+/// Writes a report to standard output in parts, or only measures it.
+struct ReportOutput {
+    priv out: std.io.StdoutWriter
+    priv is_coloured: bool
+    priv is_measured: bool
+    priv len: u64
+}
+
+pub fn ReportOutput.new(is_coloured: bool) -> ReportOutput {
+    ReportOutput { out: std.io.StdoutWriter.new(), is_coloured, is_measured: false, len: 0 }
+}
+
+/// Counts the bytes, writes nothing, and fails when they are too many. A report that will be too long
+/// is found out this way before its first byte is written.
+pub fn ReportOutput.measuring() -> ReportOutput {
+    ReportOutput { out: std.io.StdoutWriter.new(), is_coloured: false, is_measured: true, len: 0 }
+}
+
+pub fn ReportOutput.write(mut output: ReportOutput, text: [u8]) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    if output.is_measured {
+        output.len += text.len()
+        if output.len > MAX_REPORT_LEN {
+            fail ReportError.TooLong
+        }
+        return
+    }
+    output.out.write_bytes(text)?
+}
+
+/// The colour comes in codes around the text and changes nothing in it.
+pub fn ReportOutput.write_in(mut output: ReportOutput, tone: Tone, text: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    let code = match tone {
+        .Plain => ""
+        .Title => "\u{1b}[1m"
+        .Suspect => "\u{1b}[1;31m"
+        .Leaking => "\u{1b}[31m"
+        .InUse => "\u{1b}[32m"
+        .Unknown => "\u{1b}[33m"
+    }
+    if !output.is_coloured || code.is_empty() {
+        output.write(text)?
+        return
+    }
+    output.write(code)?
+    output.write(text)?
+    output.write("\u{1b}[0m")?
+}
+
+pub fn ReportOutput.finish(move output: ReportOutput) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ReportOutput { out, .. } = move output
+    std.io.StdoutWriter.finish(move out)?
+}

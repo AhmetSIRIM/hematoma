@@ -1,0 +1,54 @@
+namespace report
+
+/// The text with a code such as `\u001b` in place of each control character, except line breaks and
+/// tabs. Text from a heap dump could otherwise move the cursor of a terminal or worse.
+pub fn printable(text: view str) -> str {
+    escaped(text, true)
+}
+
+/// Like `printable`, for a text that must stay on one line.
+pub fn printable_line(text: view str) -> str {
+    escaped(text, false)
+}
+
+priv fn escaped(text: view str, keeps_lines: bool) -> str {
+    if !may_hold_controls(text) {
+        return text.to_owned()
+    }
+    let shown = ""
+    for char in text.chars() {
+        let scalar: u32 = char
+        let is_control = scalar < 0x20 || (scalar >= 0x7f && scalar <= 0x9f)
+        let is_kept = keeps_lines && (scalar == '\n' || scalar == '\t')
+        if is_control && !is_kept {
+            shown.push("\\u00${std.enc.hex_str([scalar.to_u8()])}")
+        } else {
+            shown.push_scalar(scalar)
+        }
+    }
+    shown
+}
+
+priv fn may_hold_controls(text: str) -> bool {
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        // The control characters above ASCII take two bytes, and the first is always 0xc2.
+        if byte < 0x20 || byte == 0x7f || byte == 0xc2 {
+            return true
+        }
+    }
+    false
+}
+
+/// How many units of UTF-16 the text has, which Shark takes for its width.
+pub fn width(text: str) -> u64 {
+    let units: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        // Each character has one byte that does not continue it, and those of 4 bytes take 2 units.
+        if byte & 0xc0 != 0x80 {
+            units += if byte >= 0xf0 { 2 } else { 1 }
+        }
+    }
+    units
+}

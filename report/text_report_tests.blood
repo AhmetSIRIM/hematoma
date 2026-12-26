@@ -1,0 +1,123 @@
+namespace report
+
+/// `^` stands for the space without width that Shark puts before some lines.
+const FULL_REPORT: str = """
+====================================
+HEAP ANALYSIS RESULT
+====================================
+1 APPLICATION LEAKS
+
+References underlined with "~~~" are likely causes.
+Learn more at https://squ.re/leaks.
+
+8 bytes retained by leaking objects
+Signature: SIGNATURE
+┬───
+│ GC Root: System class
+│
+├─ p.Holder class
+│    Leaking: NO (App↓ is not leaking and a class is never leaking)
+│    ↓ static Holder.it
+├─ p.App instance
+│    Leaking: NO (Application is a singleton)
+│    ↓ App.next
+│          ~~~~
+├─ java.lang.Object[] array
+│    Leaking: UNKNOWN
+│    Retaining 16 B in 2 objects
+│    ↓ Object[0]
+│            ~~~
+╰→ p.Main instance
+^     Leaking: YES (ObjectWatcher was watching this and Activity#mDestroyed is true)
+^     Retaining 8 B in 1 objects
+^     key = the key
+^     watchDurationMillis = 50
+^     retainedDurationMillis = 49
+====================================
+0 LIBRARY LEAKS
+
+A Library Leak is a leak caused by a known bug in 3rd party code that you do not have control over.
+See https://square.github.io/leakcanary/fundamentals-how-leakcanary-works/#4-categorizing-leaks
+====================================
+1 UNREACHABLE OBJECTS
+
+An unreachable object is still in memory but LeakCanary could not find a strong reference path
+from GC roots.
+
+p.Main instance
+^  Leaking: YES (Activity#mDestroyed is true)
+====================================
+METADATA
+
+"""
+
+/// A leak through an application object, and an activity that nothing holds.
+fn leaky_app() -> heap.SampleHeap {
+    let sample = app_sample()
+    let _ = activity(mut sample, true, 0)
+    let end = activity(mut sample, true, 0)
+    watch(mut sample, end, "", true)
+    let array = sample.object_array("java.lang.Object[]", [0, end])
+    let first = chain(mut sample, ["p.App"], array)
+    paths.hold(mut sample, first)
+    sample
+}
+
+test "the report has the text of Shark" {
+    let text = text_of(leaky_app(), false)?
+    let signature = std.enc.hex_str(std.crypto.sha1("p.Appnextjava.lang.Object[][x]"))
+    let expected = FULL_REPORT.trim().replace("SIGNATURE", signature).replace("^", "\u{200b}")
+    assert text[..expected.len()] == expected
+    assert text.ends_with("\nHeap dump file: a.hprof\n====================================\n")
+}
+
+test "colour marks the suspects and changes no character" {
+    let plain = text_of(leaky_app(), false)?
+    let coloured = text_of(leaky_app(), true)?
+    assert !plain.contains("\u{1b}")
+    assert coloured.contains("│    ↓ App.\u{1b}[1;31mnext\u{1b}[0m\n│          \u{1b}[1;31m~~~~\u{1b}[0m\n")
+    assert coloured.contains("↓ static Holder.it\n")
+    let stripped = coloured.clone()
+    for code in ["0", "1", "1;31", "31", "32", "33"] {
+        stripped = stripped.replace("\u{1b}[${code}m", "")
+    }
+    assert stripped == plain
+}
+
+test "a library leak has its pattern, its description and a label on the object that holds it" {
+    let sample = app_sample()
+    let _ = sample.class("android.permission.PermissionControllerManager", OBJECT, [("mContext", REFERENCE)])
+    let end = activity(mut sample, true, 0)
+    let manager = sample.instance("android.permission.PermissionControllerManager", [("mContext", end)])
+    paths.hold(mut sample, manager)
+    let pattern = "instance field android.permission.PermissionControllerManager#mContext"
+    let text = text_of(sample, false)?
+    assert text.contains("\n0 APPLICATION LEAKS\n")
+    assert text.contains("\n1 LIBRARY LEAKS\n")
+    assert text.contains("\nLeak pattern: $pattern\nDescription: On some devices PermissionControllerManager may be")
+    assert text.contains("\nSignature: ea22d71abe293824fc9dface7f5f3c55d1efdd03\n")
+    assert text.contains("\n│    Library leak match: $pattern\n│    ↓ PermissionControllerManager.mContext\n")
+    assert text.contains("Retaining 8 B in 1 objects\n\n====================================\n0 UNREACHABLE OBJECTS\n")
+}
+
+test "control characters of the heap dump are shown as codes" {
+    let sample = app_sample()
+    let _ = sample.class("p.\u{1b}[2JOdd", OBJECT, [("a\u{7}\u{9b}b", REFERENCE)])
+    let end = activity(mut sample, true, 0)
+    let odd = sample.instance("p.\u{1b}[2JOdd", [("a\u{7}\u{9b}b", end)])
+    paths.hold(mut sample, odd)
+    let text = text_of(sample, false)?
+    assert text.contains("├─ p.\\u001b[2JOdd instance\n")
+    assert text.contains("\n│    ↓ \\u001b[2JOdd.a\\u0007\\u009bb\n│                   ~~~~~~~~~~~~~~\n")
+    assert !text.contains("\u{1b}") && !text.contains("\u{7}") && !text.contains("\u{9b}")
+}
+
+test "the roots have the words of Shark" {
+    let words = [root_text(kind) for kind in hprof.ROOT_KINDS if kind.is_followed()]
+    assert words == [
+        "Global variable in native code", "Local variable in native code", "Java local variable",
+        "Input or output parameters in native code", "System class", "Thread block",
+        "Monitor (anything that called the wait() or notify() methods, or that is synchronized.)", "Thread object",
+        "Root JNI monitor",
+    ]
+}

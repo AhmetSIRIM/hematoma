@@ -1,0 +1,21 @@
+namespace report
+
+/// Why there is no report.
+@derive(Eq)
+pub enum ReportError {
+    Unanswerable { why: heap.HeapError }
+    /// A damaged dump can hold few long names and many objects that repeat them.
+    TooLong
+    /// The operating system gave no random numbers, which protect the tables of texts.
+    NoRandomNumbers { why: std.sys.IoKind }
+}
+
+impl std.Show for ReportError {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .Unanswerable(why) => s.push("$why")
+            .TooLong => s.push("the report would have more than $MAX_REPORT_LEN bytes")
+            .NoRandomNumbers(why) => s.push("cannot get random numbers: $why")
+        }
+    }
+}

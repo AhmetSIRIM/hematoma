@@ -1,0 +1,12 @@
+namespace report
+
+test "sizes have one digit after the point from 1000 on" {
+    let sizes: Vec<(i32, str)> = [
+        (0, "0 B"), (999, "999 B"), (1000, "1.0 kB"), (1049, "1.0 kB"), (1050, "1.1 kB"), (211_038, "211.0 kB"),
+        (999_949, "999.9 kB"), (999_950, "1000.0 kB"), (999_999, "1000.0 kB"), (1_000_000, "1.0 MB"),
+        (2_450_000, "2.5 MB"), (1_000_000_000, "1.0 GB"), (2_147_483_647, "2.1 GB"), (-5, "-5 B"), (-2_147_483_648, "-2147483648 B"),
+    ]
+    for (bytes, text) in sizes {
+        assert size_text(bytes) == text
+    }
+}

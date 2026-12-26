@@ -1,0 +1,68 @@
+namespace report
+
+/// The JSON of the app with one leak, with a line break before each object to make it readable.
+const FULL_JSON: str = """
+{"formatVersion":1,"heapDumpFile":"a.hprof","leaks":[
+{"kind":"application","signature":"SIGNATURE","shortDescription":"App.next","pattern":null,"description":null,"retainedBytes":8,"retainedObjectCount":1,"traces":[
+{"gcRoot":
+{"kind":"StickyClass","description":"System class"},"retainedBytes":8,"retainedObjectCount":1,"steps":[
+{"objectId":"ID","className":"p.Holder","type":"class","status":"notLeaking","statusReason":"App\\u2193 is not leaking and a class is never leaking","retainedBytes":null,"retainedObjectCount":null,"labels":[],"reference":
+{"kind":"staticField","ownerClass":"p.Holder","name":"it","isSuspect":false}},
+{"objectId":"ID","className":"p.App","type":"instance","status":"notLeaking","statusReason":"Application is a singleton","retainedBytes":null,"retainedObjectCount":null,"labels":[],"reference":
+{"kind":"instanceField","ownerClass":"p.App","name":"next","isSuspect":true}},
+{"objectId":"ID","className":"java.lang.Object[]","type":"array","status":"unknown","statusReason":null,"retainedBytes":16,"retainedObjectCount":2,"labels":[],"reference":
+{"kind":"arrayEntry","ownerClass":"java.lang.Object[]","name":"0","isSuspect":true}},
+{"objectId":"ID","className":"p.Main","type":"instance","status":"leaking","statusReason":"ObjectWatcher was watching this and Activity#mDestroyed is true","retainedBytes":8,"retainedObjectCount":1,"labels":["key = the key","watchDurationMillis = 50","retainedDurationMillis = 49"],"reference":null}]}]}],"unreachableObjects":[
+{"objectId":"ID","className":"p.Main","type":"instance","status":"leaking","statusReason":"Activity#mDestroyed is true","labels":[]}],"metadata":
+{"Build.VERSION.SDK_INT":"30","Build.MANUFACTURER":"samsung",
+"""
+
+/// The text with `ID` in place of the ids of the objects.
+fn without_ids(json: str) -> str {
+    let parts = json.split("\"objectId\":\"")
+    let text = parts[0].clone()
+    for part in parts[1..] {
+        text.push("\"objectId\":\"ID")
+        text.push(part[part.find("\"") ?? 0..])
+    }
+    text
+}
+
+test "the JSON has every part of the report" {
+    let text = json_of(leaky_app())?
+    let expected = FULL_JSON.replace("\n", "").replace("SIGNATURE", sha1("p.Appnextjava.lang.Object[][x]"))
+    let shown = without_ids(text)
+    assert shown[..expected.len()] == expected
+    assert text.ends_with("}}\n") && !text.trim_end().contains("\n")
+    let _ = std.json.decode<std.json.Value>(text)?
+}
+
+test "any text of the heap dump is valid JSON in ASCII" {
+    let sample = app_sample()
+    let name = "p.\"\\\u{1b}\u{7f}\u{9b}é😀\n"
+    let _ = sample.class(name, OBJECT, [("next", REFERENCE)])
+    let end = activity(mut sample, true, 0)
+    let odd = sample.instance(name, [("next", end)])
+    paths.hold(mut sample, odd)
+    let text = json_of(sample)?
+    assert text.contains(r#""className":"p.\"\\\u001b\u007f\u009b\u00e9\ud83d\ude00\n""#)
+    let _ = std.json.decode<std.json.Value>(text)?
+}
+
+test "a library leak has its pattern, and what a local variable holds has no name" {
+    let sample = app_sample()
+    let _ = sample.class("android.permission.PermissionControllerManager", OBJECT, [("mContext", REFERENCE)])
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+    let known = activity(mut sample, true, 0)
+    let manager = sample.instance("android.permission.PermissionControllerManager", [("mContext", known)])
+    paths.hold(mut sample, manager)
+    let thread = sample.instance("java.lang.Thread", [])
+    let local = activity(mut sample, true, 0)
+    paths.root(mut sample, 8, thread, 8)
+    paths.root(mut sample, 3, local, 8)
+    let text = json_of(sample)?
+    let pattern = "instance field android.permission.PermissionControllerManager#mContext"
+    assert text.contains(r#"{"kind":"local","ownerClass":"java.lang.Thread","name":null,"isSuspect":true}"#)
+    assert text.contains("{\"kind\":\"library\",\"signature\":\"${sha1(pattern)}\",\"shortDescription\":\"$pattern\",\"pattern\":\"$pattern\",\"description\":\"On some devices ")
+    assert text.contains("\"labels\":[\"Library leak match: $pattern\"]")
+}

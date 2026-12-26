@@ -1,0 +1,15 @@
+namespace report
+
+test "only control characters are replaced" {
+    let plain = "Übung 漢字 😀 \u{a0}\u{200b} \"~\" \\u001b"
+    assert printable(plain) == plain
+    assert printable("a\nb\tc\rd\u{0}\u{1f}\u{7f}\u{80}\u{9f}") == "a\nb\tc\\u000dd\\u0000\\u001f\\u007f\\u0080\\u009f"
+    assert printable_line("a\nb\tc") == "a\\u000ab\\u0009c"
+}
+
+test "the width counts units of UTF-16" {
+    assert width("") == 0
+    assert width("abc") == 3
+    assert width("é漢") == 2
+    assert width("😀a") == 3
+}

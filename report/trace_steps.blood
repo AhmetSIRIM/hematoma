@@ -1,0 +1,63 @@
+namespace report
+
+/// An object on the path from a GC root to a leaking object, with all that is printed about it.
+@derive(Copy)
+struct TraceStep {
+    notes: ObjectNotes
+    /// The step before this one, or `hprof.NONE` for the first one of a path. It has a smaller number.
+    before: u32
+    /// How many steps are before it on its path.
+    depth: u32
+    holder: Holder
+    /// The place of a known library leak in `paths.LeakPaths.matchers`, or `hprof.NONE`.
+    matcher: u32
+}
+
+/// What holds the object of a step.
+@derive(Copy)
+enum Holder {
+    Root { kind: hprof.RootKind }
+    /// A reference in the object before it. The texts are numbers of a `TextPool`. The owner is the
+    /// class that declares the field, or the class of the array, collection or thread.
+    Reference { kind: paths.ReferenceKind, owner: u32, name: u32 }
+}
+
+pub fn read_steps(mut dump: heap.Heap, found: paths.LeakPaths, mut taker: NoteTaker) -> Vec<TraceStep> needs { std.sys.Fs } fails { ReportError } {
+    let steps: Vec<TraceStep> = Vec.with_capacity(found.steps.len())
+    for step in found.steps {
+        let before = step.before ?? hprof.NONE
+        let matcher = Option<u32>.None
+        let holder = match step.link {
+            .Root { root, library_leak } => {
+                matcher = library_leak
+                Holder.Root(root.kind)
+            }
+            .Reference(reference) => {
+                matcher = reference.library_leak
+                Holder.Reference {
+                    kind: reference.kind
+                    owner: taker.class_name(mut dump, reference.class)?
+                    name: taker.reference_name(mut dump, reference)?
+                }
+            }
+        }
+        steps.push(TraceStep {
+            notes: taker.take(mut dump, step.object)?
+            before
+            depth: if before == hprof.NONE { 0 } else { steps[before.to_u64()].depth + 1 }
+            holder
+            matcher: matcher ?? hprof.NONE
+        })
+    }
+    steps
+}
+
+/// What the name of a reference looks like in a signature. The place in an array rarely matters, so
+/// leaks through different places are the same leak.
+pub fn generic_name(kind: paths.ReferenceKind, name: view str) -> view str {
+    match kind {
+        .ArrayEntry => "[x]"
+        .Local => "<Java Local>"
+        .InstanceField | .StaticField => name
+    }
+}

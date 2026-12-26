@@ -1,0 +1,71 @@
+namespace report
+
+/// The status of each object on the path of the only leak, and `~` for each suspect reference.
+fn statuses(mut sample: heap.SampleHeap, first: u64) -> str fails { std.sys.IoError, heap.HeapError, ReportError } {
+    paths.hold(mut sample, first)
+    let analysis = analyzed(sample)?
+    let trace = analysis.trace(analysis.application_leaks[0].traces[0].step)
+    let lines: Vec<str> = []
+    for place in 1..trace.steps.len() {
+        let mark = if trace.is_suspect(place) { "~" } else { "" }
+        lines.push(match trace.status(place) {
+            .Unknown => "unknown$mark"
+            .Leaking => "leaking$mark: ${analysis.reason(trace, place)}"
+            .NotLeaking => "in use$mark: ${analysis.reason(trace, place)}"
+        })
+    }
+    std.text.join(lines, "\n")
+}
+
+const SINGLETON: str = "Application is a singleton"
+const WATCHED: str = "ObjectWatcher was watching this"
+const DESTROYED: str = "Activity#mDestroyed is true"
+
+test "what an object in use holds on to is in use, and what a leaking one holds should be gone" {
+    let sample = app_sample()
+    let end = activity(mut sample, true, 0)
+    let first = chain(mut sample, ["p.Node", "p.App", "p.App", "p.Node", "p.Node", "watched", "p.Node", "watched", "p.Node"], end)
+    assert statuses(mut sample, first)? == """
+in use: App↓ is not leaking
+in use: App↓ is not leaking and $SINGLETON
+in use~: $SINGLETON
+unknown~
+unknown~
+leaking: $WATCHED
+leaking: Node↑ is leaking
+leaking: Node↑ is leaking and $WATCHED
+leaking: Node↑ is leaking
+leaking: $DESTROYED
+""".trim()
+}
+
+test "an object in use after a leaking one is stronger" {
+    let sample = app_sample()
+    let end = activity(mut sample, true, 0)
+    let first = chain(mut sample, ["watched", "p.Node", "p.App"], end)
+    assert statuses(mut sample, first)? == """
+in use: App↓ is not leaking. Conflicts with $WATCHED
+in use: App↓ is not leaking
+in use~: $SINGLETON
+leaking: $DESTROYED
+""".trim()
+}
+
+test "a reason against leaking wins on the way and loses at the end" {
+    let sample = app_sample()
+    let end = sample.instance("p.App", [])
+    let first = chain(mut sample, ["p.App"], end)
+    watch(mut sample, end, "", true)
+    watch(mut sample, first, "it closed", false)
+    assert statuses(mut sample, first)? == """
+in use~: $SINGLETON. Conflicts with ObjectWatcher was watching this because it closed
+leaking: ObjectWatcher was watching this. Conflicts with $SINGLETON
+""".trim()
+}
+
+test "a leaking object without a reason of its own says what it is" {
+    let sample = app_sample()
+    let found = analyzed(sample)?
+    let plain = ObjectNotes { id: 0, kind: .Instance, class_name: 0, labels_from: 0, labels_to: 0, leaking: NO_TEXT, not_leaking: NO_TEXT }
+    assert found.leaking_reason(plain, "This is the leaking object") == "This is the leaking object"
+}

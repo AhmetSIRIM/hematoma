@@ -1,0 +1,156 @@
+namespace report
+
+/// Goes up when a field changes its meaning or goes away. New fields do not count.
+const JSON_FORMAT_VERSION: i64 = 1
+
+/// Writes the whole result with all traces as one line of JSON. `report/JSON.md` tells what each field
+/// means.
+pub fn Analysis.write_json(analysis: Analysis, file_name: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    let measure = JsonOutput.new(ReportOutput.measuring())
+    analysis.write_json_to(mut measure, file_name)?
+    let json = JsonOutput.new(ReportOutput.new(false))
+    analysis.write_json_to(mut json, file_name)?
+    JsonOutput.finish(move json)?
+}
+
+priv fn Analysis.write_json_to(analysis: Analysis, mut json: JsonOutput, file_name: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    json.open_object()?
+    json.number_field("formatVersion", JSON_FORMAT_VERSION)?
+    json.text_field("heapDumpFile", file_name)?
+    json.key("leaks")?
+    json.open_list()?
+    for leak in analysis.application_leaks {
+        analysis.write_json_leak(mut json, leak)?
+    }
+    for leak in analysis.library_leaks {
+        analysis.write_json_leak(mut json, leak)?
+    }
+    json.close_list()?
+    json.key("unreachableObjects")?
+    json.open_list()?
+    for notes in analysis.unreachable {
+        json.open_object()?
+        analysis.write_json_object(mut json, notes, .Leaking, analysis.leaking_reason(notes, "This is a leaking object"))?
+        analysis.write_json_labels(mut json, notes, .None)?
+        json.close_object()?
+    }
+    json.close_list()?
+    json.key("metadata")?
+    json.open_object()?
+    for entry in analysis.metadata {
+        json.text_field(entry.key, entry.value)?
+    }
+    json.close_object()?
+    json.close_object()?
+}
+
+priv fn Analysis.write_json_leak(analysis: Analysis, mut json: JsonOutput, leak: Leak) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    json.open_object()?
+    json.text_field("kind", if leak.matcher.is_some() { "library" } else { "application" })?
+    json.text_field("signature", leak.signature)?
+    json.text_field("shortDescription", analysis.short_description(leak))?
+    if leak.matcher is .Some(place) {
+        json.text_field("pattern", "${analysis.matchers[place.to_u64()].pattern}")?
+        json.text_field("description", analysis.leak_description(place))?
+    } else {
+        json.null_field("pattern")?
+        json.null_field("description")?
+    }
+    write_json_size(mut json, .Some(leak.size))?
+    json.key("traces")?
+    json.open_list()?
+    for end in leak.traces {
+        analysis.write_json_trace(mut json, end)?
+    }
+    json.close_list()?
+    json.close_object()?
+}
+
+priv fn Analysis.write_json_trace(analysis: Analysis, mut json: JsonOutput, end: TraceEnd) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    let trace = analysis.trace(end.step)
+    json.open_object()?
+    if analysis.steps[trace.steps[0].to_u64()].holder is .Root(kind) {
+        json.key("gcRoot")?
+        json.open_object()?
+        json.text_field("kind", kind.name())?
+        json.text_field("description", root_text(kind))?
+        json.close_object()?
+    }
+    write_json_size(mut json, .Some(end.size))?
+    json.key("steps")?
+    json.open_list()?
+    for place in 0..trace.steps.len() {
+        let i = trace.steps[place].to_u64()
+        let next = if place + 1 < trace.steps.len() { Option.Some(analysis.steps[trace.steps[place + 1].to_u64()]) } else { Option<TraceStep>.None }
+        json.open_object()?
+        analysis.write_json_object(mut json, analysis.steps[i].notes, trace.status(place), analysis.reason(trace, place))?
+        write_json_size(mut json, analysis.sizes[i])?
+        analysis.write_json_labels(mut json, analysis.steps[i].notes, if next is .Some(step) { analysis.known_leak(step) } else { Option<str>.None })?
+        if next is .Some(step) && step.holder is .Reference { kind, owner, name } {
+            json.key("reference")?
+            json.open_object()?
+            json.text_field("kind", reference_kind_name(kind))?
+            json.text_field("ownerClass", analysis.pool.text(owner))?
+            if kind is .Local {
+                json.null_field("name")?
+            } else {
+                json.text_field("name", analysis.pool.text(name))?
+            }
+            json.bool_field("isSuspect", trace.is_suspect(place))?
+            json.close_object()?
+        } else {
+            json.null_field("reference")?
+        }
+        json.close_object()?
+    }
+    json.close_list()?
+    json.close_object()?
+}
+
+priv fn Analysis.write_json_object(analysis: Analysis, mut json: JsonOutput, notes: ObjectNotes, status: LeakStatus, reason: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    json.text_field("objectId", heap.hex(notes.id))?
+    json.text_field("className", analysis.pool.text(notes.class_name))?
+    json.text_field("type", kind_name(notes.kind))?
+    json.text_field("status", match status {
+        .NotLeaking => "notLeaking"
+        .Unknown => "unknown"
+        .Leaking => "leaking"
+    })?
+    if status is .Unknown {
+        json.null_field("statusReason")?
+    } else {
+        json.text_field("statusReason", reason)?
+    }
+}
+
+/// A label for the library leak that the next reference is known for comes first, as in Shark.
+priv fn Analysis.write_json_labels(analysis: Analysis, mut json: JsonOutput, notes: ObjectNotes, known_leak: Option<str>) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    json.key("labels")?
+    json.open_list()?
+    if known_leak is .Some(pattern) {
+        json.text("Library leak match: $pattern")?
+    }
+    for i in notes.labels_from..notes.labels_to {
+        json.text(analysis.pool.text(analysis.labels[i.to_u64()]))?
+    }
+    json.close_list()?
+}
+
+priv fn write_json_size(mut json: JsonOutput, size: Option<paths.RetainedSize>) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    if size is .Some(known) {
+        json.number_field("retainedBytes", known.bytes.to_i64())?
+        json.number_field("retainedObjectCount", known.count.to_i64())?
+    } else {
+        json.null_field("retainedBytes")?
+        json.null_field("retainedObjectCount")?
+    }
+}
+
+priv fn reference_kind_name(kind: paths.ReferenceKind) -> str {
+    match kind {
+        .InstanceField => "instanceField"
+        .StaticField => "staticField"
+        .Local => "local"
+        .ArrayEntry => "arrayEntry"
+    }
+}

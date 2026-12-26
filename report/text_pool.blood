@@ -1,0 +1,51 @@
+namespace report
+
+/// The most bytes of different texts in a report. They are kept in memory.
+const MAX_KEPT_LEN: u64 = 268_435_456
+
+/// The most bytes in a report, and in all texts that go into one, with all repeats.
+const MAX_REPORT_LEN: u64 = 4_294_967_296
+
+/// Stands for no text.
+const NO_TEXT: u32 = 0xffff_ffff
+
+/// The names, labels and reasons of a report. Each text is kept once and has a number, because any
+/// number of objects can share a long one.
+struct TextPool {
+    /// The texts come from the heap dump, so a plain map could be made slow on purpose.
+    priv texts: std.SecureMap<str, ()>
+    priv kept_len: u64
+    priv added_len: u64
+}
+
+pub fn TextPool.new() -> TextPool needs { std.sys.Random } fails { ReportError } {
+    try { TextPool { texts: std.SecureMap.new()?, kept_len: 0, added_len: 0 } } catch {
+        std.sys.IoError { kind, .. } => fail ReportError.NoRandomNumbers(kind)
+    }
+}
+
+/// The number of the text, which is kept when it is new.
+pub fn TextPool.add(mut pool: TextPool, text: str) -> u32 fails { ReportError } {
+    pool.count(text.len())?
+    let known = pool.texts.len()
+    let place = pool.texts.ensure_str(text, ())
+    if place == known {
+        pool.kept_len += text.len()
+        if pool.kept_len > MAX_KEPT_LEN {
+            fail .TooLong
+        }
+    }
+    place.to_u32()
+}
+
+/// Counts work on a text, so that repeats of a long one come to an end.
+pub fn TextPool.count(mut pool: TextPool, len: u64) fails { ReportError } {
+    pool.added_len += len
+    if pool.added_len > MAX_REPORT_LEN {
+        fail .TooLong
+    }
+}
+
+pub fn TextPool.text(pool: TextPool, number: u32) -> view str {
+    pool.texts.keys_view()[number.to_u64()]
+}

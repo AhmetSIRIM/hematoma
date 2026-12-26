@@ -1,0 +1,53 @@
+# The JSON of `hematoma analyze --json`
+
+One object on one line, in ASCII. All fields below are always there; one that has no value is `null`.
+`formatVersion` goes up when a field changes its meaning or goes away. New fields can come at any time.
+
+| Field | Value |
+|---|---|
+| `formatVersion` | the number 1 |
+| `heapDumpFile` | the name of the file, without its folder |
+| `leaks` | first the leaks of the app, then the known ones of libraries, in the order of Shark |
+| `unreachableObjects` | leaking objects without a path from a GC root |
+| `metadata` | an object with the names and values of the text report, all of them strings |
+
+A leak is a group of traces with the same cause:
+
+| Field | Value |
+|---|---|
+| `kind` | `application` or `library` |
+| `signature` | the SHA-1 with which Shark names the cause, the same in every heap dump |
+| `shortDescription` | the first suspect reference, or the class of the leaking object, or the pattern |
+| `pattern`, `description` | what is known about a library leak, or `null` for one of the app |
+| `retainedBytes`, `retainedObjectCount` | the sums over all traces, which wrap around at 32 bits like in Shark |
+| `traces` | all of them; the text report shows only the first |
+
+A trace is a path to one leaking object:
+
+| Field | Value |
+|---|---|
+| `gcRoot` | `kind`, such as `JniGlobal`, and `description`, the words of the text report |
+| `retainedBytes`, `retainedObjectCount` | the largest numbers among its leaking objects |
+| `steps` | the objects from the root to the leaking object |
+
+A step is an object, and so is an unreachable object, which has only the first six fields:
+
+| Field | Value |
+|---|---|
+| `objectId` | the id in the heap dump, a string in hexadecimal |
+| `className` | the full name; for a class, its own |
+| `type` | `class`, `instance` or `array` |
+| `status` | `notLeaking`, `unknown` or `leaking` |
+| `statusReason` | `null` when the status is `unknown` |
+| `labels` | what else helps to understand the object |
+| `retainedBytes`, `retainedObjectCount` | `null` for an object that is `notLeaking` on every path |
+| `reference` | what leads to the next step, or `null` for the last one |
+
+A reference:
+
+| Field | Value |
+|---|---|
+| `kind` | `instanceField`, `staticField`, `arrayEntry` or `local`, a local variable of a Java method |
+| `ownerClass` | the class with the field, or the class of the array, collection or thread |
+| `name` | the field, or the place or key; `null` for a local variable |
+| `isSuspect` | whether it can be the cause of the leak |

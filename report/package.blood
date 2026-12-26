@@ -1,0 +1,12 @@
+/// Finds the leaks in a heap dump and prints them like Shark, or as JSON.
+Package {
+    name: "report"
+    caps: [.Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "heap", caps: [.Fs] }
+        Dep { name: "hprof", caps: [.Fs] }
+        Dep { name: "inspect", caps: [.Fs] }
+        Dep { name: "leaks", caps: [.Fs] }
+        Dep { name: "paths", caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,139 @@
+namespace report
+
+/// One path from a GC root to a leaking object, with the status of each object on it.
+struct Trace {
+    /// The places of its steps in `Analysis.steps`, from the root on.
+    steps: Vec<u32>
+    /// How many steps at the start are in use, up to the last one that is known to be.
+    in_use: u64
+    /// The place on the path of the first object that should be gone.
+    first_leaking: u64
+    /// For each step before the last one in use, the place of the next one that is in use by itself.
+    /// For each step after the first leaking one, the place of the one before that is leaking by itself.
+    /// For all others 0.
+    decided_by: Vec<u32>
+}
+
+pub fn Analysis.trace(analysis: Analysis, end: u32) -> Trace {
+    let steps: Vec<u32> = []
+    let next = end
+    while next != hprof.NONE {
+        steps.push(next)
+        next = analysis.steps[next.to_u64()].before
+    }
+    steps.reverse()
+    let last = steps.len() - 1
+    let in_use: u64 = 0
+    let first_leaking = last
+    if last > 0 {
+        let above = steps[last - 1].to_u64()
+        let last_in_use = analysis.statuses.last_in_use[above]
+        let leaking = analysis.statuses.first_leaking[above]
+        in_use = if last_in_use == hprof.NONE { 0 } else { analysis.steps[last_in_use.to_u64()].depth.to_u64() + 1 }
+        first_leaking = if leaking == hprof.NONE { last } else { analysis.steps[leaking.to_u64()].depth.to_u64() }
+    }
+
+    let decided_by = Vec.filled(steps.len(), 0u32)
+    let place = in_use
+    let by = in_use
+    while place > 0 {
+        place -= 1
+        decided_by[place] = by.to_u32()
+        if analysis.steps[steps[place].to_u64()].notes.status() is .NotLeaking {
+            by = place
+        }
+    }
+    by = first_leaking
+    for i in first_leaking + 1..last {
+        decided_by[i] = by.to_u32()
+        if analysis.steps[steps[i].to_u64()].notes.status() is .Leaking {
+            by = i
+        }
+    }
+    Trace { steps, in_use, first_leaking, decided_by }
+}
+
+pub fn Trace.status(trace: Trace, place: u64) -> LeakStatus {
+    if place < trace.in_use {
+        .NotLeaking
+    } else if place < trace.first_leaking {
+        .Unknown
+    } else {
+        .Leaking
+    }
+}
+
+/// Whether the reference that leaves the object at this place can be the cause of the leak.
+pub fn Trace.is_suspect(trace: Trace, place: u64) -> bool {
+    place + 1 >= trace.in_use && place < trace.first_leaking
+}
+
+/// Why the object at this place has its status. Empty when the status is unknown.
+pub fn Analysis.reason(analysis: Analysis, trace: Trace, place: u64) -> str {
+    let notes = analysis.steps[trace.steps[place].to_u64()].notes
+    if place + 1 == trace.steps.len() {
+        return analysis.leaking_reason(notes, "This is the leaking object")
+    }
+    let own = match notes.status() {
+        .NotLeaking => {
+            let text = analysis.pool.text(notes.not_leaking).to_owned()
+            if notes.leaking != NO_TEXT {
+                text.push(". Conflicts with ${analysis.pool.text(notes.leaking)}")
+            }
+            text
+        }
+        .Leaking => analysis.pool.text(notes.leaking).to_owned()
+        .Unknown => ""
+    }
+    let by = trace.decided_by[place].to_u64()
+    let deciding = heap.simple_name(analysis.pool.text(analysis.steps[trace.steps[by].to_u64()].notes.class_name))
+    if place + 1 < trace.in_use {
+        return match notes.status() {
+            .NotLeaking => "$deciding↓ is not leaking and $own"
+            .Leaking => "$deciding↓ is not leaking. Conflicts with $own"
+            .Unknown => "$deciding↓ is not leaking"
+        }
+    }
+    if place > trace.first_leaking {
+        return if notes.status() is .Leaking { "$deciding↑ is leaking and $own" } else { "$deciding↑ is leaking" }
+    }
+    own
+}
+
+/// The reason for an object that is leaking in any case. `plain` is used when it has none by itself.
+pub fn Analysis.leaking_reason(analysis: Analysis, notes: ObjectNotes, plain: str) -> str {
+    let text = if notes.leaking == NO_TEXT { plain.clone() } else { analysis.pool.text(notes.leaking).to_owned() }
+    if notes.not_leaking != NO_TEXT {
+        text.push(". Conflicts with ${analysis.pool.text(notes.not_leaking)}")
+    }
+    text
+}
+
+/// A few words for the leak: the first suspect reference, or the class of the leaking object.
+pub fn Analysis.short_description(analysis: Analysis, leak: Leak) -> str {
+    if leak.matcher is .Some(place) {
+        return "${analysis.matchers[place.to_u64()].pattern}"
+    }
+    let trace = analysis.trace(leak.traces[0].step)
+    let suspect = if trace.in_use > 0 { trace.in_use - 1 } else { 0 }
+    let origin = analysis.steps[trace.steps[suspect].to_u64()].notes
+    if trace.is_suspect(suspect) {
+        if analysis.steps[trace.steps[suspect + 1].to_u64()].holder is .Reference { kind, name, .. } {
+            return "${heap.simple_name(analysis.pool.text(origin.class_name))}.${generic_name(kind, analysis.pool.text(name))}"
+        }
+    }
+    analysis.pool.text(analysis.steps[leak.traces[0].step.to_u64()].notes.class_name).to_owned()
+}
+
+/// The pattern of the library leak that the reference to this step is known for.
+pub fn Analysis.known_leak(analysis: Analysis, step: TraceStep) -> Option<str> {
+    if step.matcher == hprof.NONE || step.holder is .Root(_) {
+        return .None
+    }
+    .Some("${analysis.matchers[step.matcher.to_u64()].pattern}")
+}
+
+/// What is known about the library leak at this place in `matchers`.
+pub fn Analysis.leak_description(analysis: Analysis, matcher: u32) -> str {
+    if analysis.matchers[matcher.to_u64()].effect is .LibraryLeak(description) { description.clone() } else { "" }
+}
