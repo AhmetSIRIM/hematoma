@@ -17,6 +17,19 @@ struct AnimatorInspector {
     repeat_count: heap.FieldKey
     repeat_mode: heap.FieldKey
     list_layout: ListLayout
+    /// For the array of a list, the index in `known_elements`. A damaged dump can share one long
+    /// array between many animators.
+    elements_of: Map<u32, u64>
+    known_elements: Vec<ListElements>
+}
+
+/// What was found in the array of a list.
+priv struct ListElements {
+    /// The places that are not null, in ascending order.
+    used: Vec<u32>
+    /// The first of these places that cannot be printed, as far as anyone asked.
+    broken_place: u32
+    why_broken: Option<heap.HeapError>
 }
 
 /// How this Android version keeps the elements of an `ArrayList`.
@@ -39,6 +52,8 @@ pub fn AnimatorInspector.new(mut heap: heap.Heap) -> AnimatorInspector needs { s
         repeat_count: heap.key(VALUE_ANIMATOR, "mRepeatCount")?
         repeat_mode: heap.key(VALUE_ANIMATOR, "mRepeatMode")?
         list_layout: find_list_layout(mut heap)?
+        elements_of: Map.new()
+        known_elements: []
     }
 }
 
@@ -57,18 +72,32 @@ priv fn find_list_layout(mut heap: heap.Heap) -> ListLayout needs { std.sys.Fs }
     .Unknown
 }
 
-pub fn AnimatorInspector.add_listeners(animators: AnimatorInspector, mut heap: heap.Heap, animator: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+pub fn AnimatorInspector.add_listeners(mut animators: AnimatorInspector, mut heap: heap.Heap, animator: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     let .Some(list) = heap.target_instance(heap.need(animator, animators.listeners)?)? else {
         findings.label("mListeners = null")?
         return
     }
-    let elements = animators.list_elements(mut heap, list)?
+    let .Some((object, size)) = animators.array_of(mut heap, list)? else {
+        findings.label("mListeners is empty")?
+        return
+    }
+    let .Some(array) = heap.array(object)? else { return }
+    let known = animators.elements(mut heap, object, array)?
+    if animators.known_elements[known].why_broken is .Some(why) && animators.known_elements[known].broken_place.to_u64() < size {
+        fail why.clone()
+    }
     let has_listener = false
-    if elements is .Some(array) {
-        for i in 0..array.len {
-            if heap.target(heap.element(array, i)?)? is .Some(listener) {
-                has_listener = true
-                findings.label("mListeners[$i] = ${heap.class_name_of(listener)?}")?
+    for place in animators.known_elements[known].used {
+        if place.to_u64() >= size {
+            break
+        }
+        has_listener = true
+        match try listener_name(mut heap, array, place) {
+            .Ok(name) => findings.label("mListeners[$place] = $name")?
+            .Err(why) => {
+                animators.known_elements[known].broken_place = place
+                animators.known_elements[known].why_broken = .Some(why.clone())
+                fail why.clone()
             }
         }
     }
@@ -77,9 +106,32 @@ pub fn AnimatorInspector.add_listeners(animators: AnimatorInspector, mut heap: h
     }
 }
 
-/// The part of the array of a list that is in use. Like in Shark, `None` for a class that extends
-/// `ArrayList`.
-priv fn AnimatorInspector.list_elements(animators: AnimatorInspector, mut heap: heap.Heap, list: u32) -> Option<heap.Array> needs { std.sys.Fs } fails { heap.HeapError } {
+priv fn listener_name(mut heap: heap.Heap, array: heap.Array, place: u32) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let element = heap.element(array, place.to_u64())?
+    let .Some(listener) = heap.target(element)? else { fail .NoObject(element.bits) }
+    heap.class_name_of(listener)?
+}
+
+/// The place of an array of a list in `known_elements`.
+priv fn AnimatorInspector.elements(mut animators: AnimatorInspector, mut heap: heap.Heap, object: u32, array: heap.Array) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
+    if animators.elements_of.get_cloned(object) is .Some(known) {
+        return known
+    }
+    let used: Vec<u32> = []
+    for i in 0..array.len {
+        if heap.element(array, i)?.as_id().is_some() {
+            used.push(i.to_u32())
+        }
+    }
+    let known = animators.known_elements.len()
+    animators.elements_of.insert(object, known)
+    animators.known_elements.push(ListElements { used, broken_place: 0, why_broken: .None })
+    known
+}
+
+/// The array of a list and how many elements of it are in use. Like in Shark, `None` for a class
+/// that extends `ArrayList`.
+priv fn AnimatorInspector.array_of(animators: AnimatorInspector, mut heap: heap.Heap, list: u32) -> Option<(u32, u64)> needs { std.sys.Fs } fails { heap.HeapError } {
     let (class, elements, size_key) = match animators.list_layout {
         .Unknown => return .None
         .Known { class, elements, size } => (class, elements, size)
@@ -88,12 +140,15 @@ priv fn AnimatorInspector.list_elements(animators: AnimatorInspector, mut heap: 
     if heap.class_of(list)? != class {
         return .None
     }
-    let .Some(array) = heap.target_object_array(heap.need(list, elements)?)? else { return .None }
+    let .Some(array) = heap.target(heap.need(list, elements)?)? else { return .None }
+    if !(heap.index.objects.kind(array) is .ObjectArray) {
+        return .None
+    }
     let size = heap.need_int(list, size_key)?
     if size < 0 {
         fail heap.wrong_field(list, size_key, "a size")
     }
-    .Some(heap.Array { len: std.num.min(size.to_u64(), array.len), ..array })
+    .Some((array, size.to_u64()))
 }
 
 pub fn AnimatorInspector.add_object_animator(animators: AnimatorInspector, mut heap: heap.Heap, animator: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {

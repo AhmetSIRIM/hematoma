@@ -160,3 +160,87 @@ test "an animator with a list fails when a field of all lists has no name" {
         assert failure(sample, without)?.is_empty()
     }
 }
+
+test "only a list of the known class itself has listeners" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.util.AbstractList", OBJECT, [])
+    let _ = sample.class(ARRAY_LIST, "java.util.AbstractList", [("elementData", REFERENCE), ("size", INT)])
+    let _ = sample.class("p.List", ARRAY_LIST, [])
+    let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+    let other = sample.instance(OBJECT, [])
+    let elements = sample.object_array(OBJECT, [other])
+    for class in ["p.List", OBJECT] {
+        let list = sample.instance(class, [("elementData", elements), ("size", 1)])
+        let animator = sample.instance("android.animation.Animator", [("mListeners", list)])
+        provide { std.sys.MemFs } {
+            assert said(sample, animator)? == ["mListeners is empty"]
+        }
+    }
+}
+
+test "a field that a parent of the class of lists declares does not count" {
+    let sample = heap.SampleHeap.new(4)
+    // The one that extends the other comes first, so it is the class of all lists.
+    let parent = sample.next_id()
+    let class = sample.next_id()
+    let name = sample.text(ARRAY_LIST)
+    let field = sample.text("elementData")
+    for id in [class, parent] {
+        sample.dump.class_name(id, name)
+        sample.dump.open_segment(0x1c)
+        sample.dump.class_start(id, if id == class { parent } else { 0 }, 8)
+        sample.dump.bytes.push_u16_be(0)
+        sample.dump.bytes.push_u16_be(if id == class { 0 } else { 1 })
+        if id == parent {
+            sample.dump.id(field)
+            sample.dump.bytes.push_byte(REFERENCE)
+        }
+        sample.dump.close_segment()
+    }
+    let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+    let elements = sample.object_array(OBJECT, [])
+    let list = sample.next_id()
+    sample.dump.open_segment(0x1c)
+    let value = std.bytes.Bytes.new()
+    value.push_u32_be(elements.to_u32())
+    sample.dump.instance(list, class, value.view_of())
+    sample.dump.close_segment()
+    let animator = sample.instance("android.animation.Animator", [("mListeners", list)])
+    provide { std.sys.MemFs } {
+        // With the field it would fail, because there is no size.
+        assert said(sample, animator)? == ["mListeners is empty"]
+    }
+}
+
+test "lists that share an array each show the part that they use" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class(ARRAY_LIST, OBJECT, [("elementData", REFERENCE), ("size", INT)])
+    let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+    let other = sample.instance(OBJECT, [])
+    let elements = sample.object_array(OBJECT, [other, 0, other, 0x7777, other])
+    let animators: Vec<u64> = []
+    for size in [5u64, 3, 4, 1, 0xffff_ffff] {
+        let list = sample.instance(ARRAY_LIST, [("elementData", elements), ("size", size)])
+        animators.push(sample.instance("android.animation.Animator", [("mListeners", list)]))
+    }
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let inspector = ObjectInspector.new(mut dump, [])?
+        let answers: Vec<str> = []
+        for id in animators {
+            let animator = dump.index.objects.find(id) ?? hprof.NONE
+            answers.push(match try inspector.inspect(mut dump, animator) {
+                .Ok(findings) => "${findings.labels.len()} ending with ${findings.labels[findings.labels.len() - 1]}"
+                .Err(why) => "$why"
+            })
+        }
+        let dangling = "object 7777 is not in the heap dump, but something refers to it"
+        assert answers[0] == dangling
+        assert answers[1] == "2 ending with mListeners[2] = java.lang.Object"
+        assert answers[2] == dangling
+        assert answers[3] == "1 ending with mListeners[0] = java.lang.Object"
+        assert answers[4].ends_with("is not a size")
+    }
+}
