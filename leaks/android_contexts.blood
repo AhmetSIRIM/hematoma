@@ -12,8 +12,10 @@ pub struct AndroidContexts {
     priv phone_window: heap.FieldKey
     priv window_context: heap.FieldKey
     priv destroyed: heap.FieldKey
-    /// What each wrapper that was followed leads to, or `NONE`. Many wrappers share their bases.
-    priv known_ends: Map<u32, u32>
+    /// What each wrapper that was followed leads to. Many wrappers share their bases.
+    priv known_ends: Map<u32, ContextEnd>
+    /// Why wrappers could not be followed.
+    priv failures: Vec<heap.HeapError>
 }
 
 /// The classes of contexts that Shark tells apart.
@@ -23,6 +25,15 @@ priv enum ContextKind {
     Activity
     Application
     Service
+}
+
+/// Where following a wrapper to its end leads.
+@derive(Copy)
+priv enum ContextEnd {
+    Component { context: u32 }
+    Nowhere
+    /// The index in `failures`.
+    Failure { index: u32 }
 }
 
 /// Where following a wrapper once leads.
@@ -45,6 +56,7 @@ pub fn AndroidContexts.new(mut heap: heap.Heap) -> AndroidContexts needs { std.s
         window_context: heap.key("android.view.Window", "mContext")?
         destroyed: heap.key("android.app.Activity", "mDestroyed")?
         known_ends: Map.new()
+        failures: []
     }
 }
 
@@ -52,6 +64,11 @@ pub fn AndroidContexts.new(mut heap: heap.Heap) -> AndroidContexts needs { std.s
 /// not tell.
 pub fn AndroidContexts.is_destroyed_activity(contexts: AndroidContexts, mut heap: heap.Heap, instance: u32) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
     heap.is_instance_of(instance, contexts.activity)? && heap.is_true(instance, contexts.destroyed)?
+}
+
+/// Whether the instance only wraps a context, and is no activity, service or application itself.
+pub fn AndroidContexts.is_wrapper(contexts: AndroidContexts, heap: heap.Heap, instance: u32) -> bool fails { heap.HeapError } {
+    contexts.kind(heap, instance)? == .Some(.Wrapper)
 }
 
 /// Whether the context is a destroyed activity or wraps one.
@@ -69,33 +86,43 @@ pub fn AndroidContexts.component(mut contexts: AndroidContexts, mut heap: heap.H
     }
     let walked: Vec<u32> = []
     let context = instance
-    let end = hprof.NONE
+    let end = ContextEnd.Nowhere
     while true {
         if contexts.known_ends.get_cloned(context) is .Some(known) {
             end = known
             break
         }
         // Coming back to this context means that the wrappers form a loop, which leads nowhere.
-        contexts.known_ends.insert(context, hprof.NONE)
+        contexts.known_ends.insert(context, .Nowhere)
         walked.push(context)
-        match contexts.unwrap_once(mut heap, context)? {
-            .End(found) => {
-                end = found
+        match try contexts.unwrap_once(mut heap, context) {
+            .Ok(step) => match step {
+                .End(found) => {
+                    end = .Component(found)
+                    break
+                }
+                .Next(next) => {
+                    context = next
+                }
+                .Nowhere => break
+            }
+            .Err(why) => {
+                end = .Failure(contexts.failures.len().to_u32())
+                contexts.failures.push(why.clone())
                 break
             }
-            .Next(next) => {
-                context = next
-            }
-            .Nowhere => break
         }
     }
-    if end == hprof.NONE {
-        return .None
+    if !(end is .Nowhere) {
+        for wrapper in walked {
+            contexts.known_ends.insert(wrapper, end)
+        }
     }
-    for wrapper in walked {
-        contexts.known_ends.insert(wrapper, end)
+    match end {
+        .Component(found) => .Some(found)
+        .Nowhere => .None
+        .Failure(index) => fail contexts.failures[index.to_u64()].clone()
     }
-    .Some(end)
 }
 
 priv fn AndroidContexts.unwrap_once(contexts: AndroidContexts, mut heap: heap.Heap, wrapper: u32) -> ContextStep needs { std.sys.Fs } fails { heap.HeapError } {
