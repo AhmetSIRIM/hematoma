@@ -14,12 +14,14 @@ const NO_TEXT: u32 = 0xffff_ffff
 struct TextPool {
     /// The texts come from the heap dump, so a plain map could be made slow on purpose.
     priv texts: std.SecureMap<str, ()>
+    /// Where the part after the last dot starts in each text.
+    priv simple_starts: Vec<u32>
     priv kept_len: u64
     priv added_len: u64
 }
 
 pub fn TextPool.new() -> TextPool needs { std.sys.Random } fails { ReportError } {
-    try { TextPool { texts: std.SecureMap.new()?, kept_len: 0, added_len: 0 } } catch {
+    try { TextPool { texts: std.SecureMap.new()?, simple_starts: [], kept_len: 0, added_len: 0 } } catch {
         std.sys.IoError { kind, .. } => fail ReportError.NoRandomNumbers(kind)
     }
 }
@@ -34,6 +36,7 @@ pub fn TextPool.add(mut pool: TextPool, text: str) -> u32 fails { ReportError } 
         if pool.kept_len > MAX_KEPT_LEN {
             fail .TooLong
         }
+        pool.simple_starts.push((text.len() - heap.simple_name(text).len()).to_u32())
     }
     place.to_u32()
 }
@@ -48,4 +51,10 @@ pub fn TextPool.count(mut pool: TextPool, len: u64) fails { ReportError } {
 
 pub fn TextPool.text(pool: TextPool, number: u32) -> view str {
     pool.texts.keys_view()[number.to_u64()]
+}
+
+/// The name of a class without its packages. It is looked for once, because any number of steps can
+/// show it.
+pub fn TextPool.simple_name(pool: TextPool, number: u32) -> view str {
+    pool.text(number)[pool.simple_starts[number.to_u64()].to_u64()..]
 }

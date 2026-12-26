@@ -132,7 +132,7 @@ priv fn Analysis.write_labels(analysis: Analysis, mut output: ReportOutput, marg
 priv fn Analysis.write_reference(analysis: Analysis, mut output: ReportOutput, next: TraceStep, is_suspect: bool) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
     let .Reference { kind, owner, name } = next.holder else { return }
     let start = if kind is .StaticField { "    ↓ static " } else { "    ↓ " }
-    start.push(printable(without_brackets(heap.simple_name(analysis.pool.text(owner)))))
+    start.push(printable(without_brackets(analysis.pool.simple_name(owner))))
     let shown = printable(analysis.pool.text(name))
     match kind {
         .InstanceField | .StaticField => start.push(".")

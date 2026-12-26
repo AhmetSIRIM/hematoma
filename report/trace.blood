@@ -86,7 +86,7 @@ pub fn Analysis.reason(analysis: Analysis, trace: Trace, place: u64) -> str {
         .Unknown => ""
     }
     let by = trace.decided_by[place].to_u64()
-    let deciding = heap.simple_name(analysis.pool.text(analysis.steps[trace.steps[by].to_u64()].notes.class_name))
+    let deciding = analysis.pool.simple_name(analysis.steps[trace.steps[by].to_u64()].notes.class_name)
     if place + 1 < trace.in_use {
         return match notes.status() {
             .NotLeaking => "$deciding↓ is not leaking and $own"
@@ -119,7 +119,7 @@ pub fn Analysis.short_description(analysis: Analysis, leak: Leak) -> str {
     let origin = analysis.steps[trace.steps[suspect].to_u64()].notes
     if trace.is_suspect(suspect) {
         if analysis.steps[trace.steps[suspect + 1].to_u64()].holder is .Reference { kind, name, .. } {
-            return "${heap.simple_name(analysis.pool.text(origin.class_name))}.${generic_name(kind, analysis.pool.text(name))}"
+            return "${analysis.pool.simple_name(origin.class_name)}.${generic_name(kind, analysis.pool.text(name))}"
         }
     }
     analysis.pool.text(analysis.steps[leak.traces[0].step.to_u64()].notes.class_name).to_owned()
