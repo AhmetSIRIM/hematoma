@@ -24,8 +24,8 @@ A heap dump is untrusted input, so every length in it is checked before it is us
 
 ## Differences from Shark
 
-- Files over 4 GiB are refused, because positions are kept in 32 bits to save memory.
+- Files of 4 GiB or more are refused, because positions are kept in 32 bits to save memory.
 - Ids of 1 or 2 bytes are refused. No known runtime writes them, and Shark's index does not support them either.
 - A dump where the parents of a class lead back to it is refused. Shark would follow them forever.
-- Three kinds of broken records are read differently: heap info in a dump with 8-byte ids, instance fields of
-  an unknown type, and arrays whose size in bytes does not fit in 32 bits.
+- Four kinds of broken records are read differently: heap info in a dump with 8-byte ids, class names in a record
+  of the wrong length, instance fields of an unknown type, and arrays whose size in bytes does not fit in 32 bits.
