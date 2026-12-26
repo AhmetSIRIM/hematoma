@@ -14,7 +14,6 @@ pub struct LeakPaths {
     pub tree: DominatorTree
 }
 
-@derive(Copy)
 pub struct PathStep {
     pub object: u32
     /// The place in `steps` of the object before this one, or `None` when a root holds it.
