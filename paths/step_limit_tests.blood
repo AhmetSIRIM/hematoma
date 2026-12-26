@@ -59,6 +59,27 @@ test "each part of a collection takes as many steps as it has references" {
     assert steps[1] - steps[0] == 200
 }
 
+test "each message of a queue is a step" {
+    let sample = phone_sample(4)
+    let _ = sample.class("android.os.MessageQueue", OBJECT, [("mMessages", REFERENCE)])
+    let _ = sample.class("android.os.Message", OBJECT, [("next", REFERENCE)])
+    let first: u64 = 0
+    for _ in 0..4 {
+        first = sample.instance("android.os.Message", [("next", first)])
+    }
+    let queue = sample.instance("android.os.MessageQueue", [("mMessages", first)])
+    assert steps_to_read(sample, queue)? == 4
+}
+
+test "each slot of a list is a step, and so is each reference of its parts" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.util.ArrayList", OBJECT, [("elementData", REFERENCE), ("size", INT)])
+    let elements = sample.object_array(ARRAY, [item(mut sample), 0, item(mut sample)])
+    let list = sample.instance("java.util.ArrayList", [("elementData", elements), ("size", 3)])
+    // 3 slots, the list with its reference, and the array with its 3.
+    assert steps_to_read(sample, list)? == 3 + 2 + 4
+}
+
 test "a larger file allows more steps" {
     let limits: Vec<u64> = []
     for len in [0u64, 4000] {
