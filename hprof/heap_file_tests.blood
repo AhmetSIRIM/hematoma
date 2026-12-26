@@ -18,6 +18,7 @@ test "reads one after the other take more and more at once, and a jump little" {
         let window_at = file.window_at
         for at in 100..file.len {
             let _ = file.read_u8(at)?
+            assert file.window.len() <= WINDOW_LEN
             if file.window_at != window_at {
                 window_at = file.window_at
                 refills += 1
