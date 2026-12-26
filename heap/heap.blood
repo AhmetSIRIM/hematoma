@@ -10,7 +10,8 @@ pub linear struct Heap {
     priv lookups: ClassLookups
     priv known_places: Vec<KnownPlace>
     priv string_keys: StringKeys
-    /// Bytes of all texts and names that were read so far, for callers that want to limit the work.
+    /// The length of all texts and names that were read so far, for callers that want to limit the
+    /// work. A text in an array of chars counts one for each char, and all others one for each byte.
     pub text_len_read: u64
 }
 
