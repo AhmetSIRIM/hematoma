@@ -1,0 +1,43 @@
+namespace paths
+
+/// The version of Android that wrote the heap dump, and who made the device.
+pub struct AndroidBuild {
+    pub manufacturer: str
+    pub id: str
+    pub sdk: i32
+}
+
+const BUILD_CLASS: str = "android.os.Build"
+const VERSION_CLASS: str = r"android.os.Build$VERSION"
+
+/// Fails when the heap dump does not come from Android.
+pub fn AndroidBuild.read(mut heap: heap.Heap) -> AndroidBuild needs { std.sys.Fs } fails { heap.HeapError } {
+    let sdk = static_field(mut heap, VERSION_CLASS, "SDK_INT")?
+    let .Some(version) = sdk.as_int() else { fail wrong_build(mut heap, VERSION_CLASS, "SDK_INT", "an int")? }
+    AndroidBuild {
+        manufacturer: static_text(mut heap, "MANUFACTURER")?
+        id: static_text(mut heap, "ID")?
+        sdk: version
+    }
+}
+
+priv fn static_field(mut heap: heap.Heap, class_name: str, field: str) -> heap.Value needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(class_name)?) else { fail .NoClassNamed(class_name.clone()) }
+    if heap.static_value(class, field)? is .Some(value) { value } else { fail .NoField { id: heap.index.classes.id(class), field: field.clone() } }
+}
+
+priv fn static_text(mut heap: heap.Heap, field: str) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let value = static_field(mut heap, BUILD_CLASS, field)?
+    if heap.string(value)? is .Some(text) { text } else { fail wrong_build(mut heap, BUILD_CLASS, field, "a string")? }
+}
+
+priv fn wrong_build(mut heap: heap.Heap, class_name: str, field: str, expected: str) -> heap.HeapError needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(class_name)?) else { return .NoClassNamed(class_name.clone()) }
+    .WrongField { id: heap.index.classes.id(class), field: field.clone(), expected: expected.clone() }
+}
+
+pub fn Devices.include(devices: Devices, build: AndroidBuild) -> bool {
+    let is_maker = devices.manufacturer.is_empty() || devices.manufacturer == build.manufacturer
+    let is_build = devices.build_id.is_empty() || devices.build_id == build.id
+    is_maker && is_build && devices.first_sdk <= build.sdk && build.sdk <= devices.last_sdk
+}

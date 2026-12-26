@@ -1,0 +1,35 @@
+namespace paths
+
+fn build(manufacturer: str, id: str, sdk: i32) -> AndroidBuild {
+    AndroidBuild { manufacturer: manufacturer.clone(), id: id.clone(), sdk }
+}
+
+test "devices are given by maker, build and SDK" {
+    assert any_device().include(build("", "", 0))
+    assert sdk(24, 28).include(build("x", "y", 24))
+    assert sdk(24, 28).include(build("x", "y", 28))
+    assert !sdk(24, 28).include(build("x", "y", 23))
+    assert !sdk(24, 28).include(build("x", "y", 29))
+    assert made_by("samsung", 19, 19).include(build("samsung", "y", 19))
+    assert !made_by("samsung", 19, 19).include(build("Samsung", "y", 19))
+    assert with_build("B1", FIRST, LATEST).include(build("x", "B1", 30))
+    assert !with_build("B1", FIRST, LATEST).include(build("x", "B2", 30))
+}
+
+test "each reference is in the table once" {
+    let seen = Set<str>.new()
+    for matcher in reference_matchers() {
+        assert seen.insert("${matcher.pattern}")
+    }
+}
+
+test "patterns read like in a report" {
+    let field: ReferencePattern = .InstanceField { class: "a.B", field: "c" }
+    let static_field: ReferencePattern = .StaticField { class: "a.B", field: "c" }
+    let global: ReferencePattern = .NativeGlobal("a.B")
+    let local: ReferencePattern = .JavaLocal("main")
+    assert "$field" == "instance field a.B#c"
+    assert "$static_field" == "static field a.B#c"
+    assert "$global" == "native global variable referencing a.B"
+    assert "$local" == "local variable on thread main"
+}
