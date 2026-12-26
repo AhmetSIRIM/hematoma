@@ -9,7 +9,8 @@ pub const NONE: u32 = 4_294_967_295
 /// 8 and not far from each other, so their distance from a lower address fits in 4 bytes.
 pub struct IdColumn {
     priv id_size: u64
-    /// How many ids `words` has room for, even when they take 8 bytes each.
+    /// While ids of 8 bytes are kept in 4: how many of them `words` has room for once they take 8
+    /// again. It means nothing for ids of 4 bytes or in a wide column.
     priv room: u64
     /// Whether an id did not fit in 4 bytes, so that all of them take 8.
     priv is_wide: bool
