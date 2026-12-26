@@ -27,12 +27,17 @@ pub struct ReferenceReader {
     is_repeated: bool
     /// The objects inside the collection that is being read, empty between two of them.
     inside: ObjectSet
-    steps: u64
+    /// How many more entries of collections, fields of their parts and locals of threads can be read.
+    steps_left: u64
 }
 
-/// How many entries of collections are read at most. Real heap dumps need a few for each object,
-/// but collections that share their entries can need far more. Shark follows them to the end.
-priv const MAX_STEPS: u64 = 4_294_967_296
+/// Collections that share their entries can need far more steps than the file has references. Shark
+/// follows them to the end, which can take days. Real heap dumps need less than one step for each
+/// reference that the file has room for.
+priv const STEPS_FOR_EACH_REFERENCE: u64 = 16
+
+/// So many steps are quick enough for any file.
+priv const FREE_STEPS: u64 = 1 << 24
 
 pub fn ReferenceReader.new(mut heap: heap.Heap, matchers: [ReferenceMatcher], build: AndroidBuild, parents_first: [u32]) -> ReferenceReader needs { std.sys.Fs } fails { heap.HeapError } {
     let skipped_statics: Vec<u32> = []
@@ -59,7 +64,7 @@ pub fn ReferenceReader.new(mut heap: heap.Heap, matchers: [ReferenceMatcher], bu
         read_records: []
         is_repeated: false
         inside: ObjectSet.new(heap.index.objects.len())
-        steps: 0
+        steps_left: FREE_STEPS + STEPS_FOR_EACH_REFERENCE * (heap.file.len / heap.index.header.id_size)
     }
 }
 
@@ -271,10 +276,10 @@ priv fn ReferenceReader.read_locals<E>(mut reader: ReferenceReader, mut heap: he
 }
 
 pub fn ReferenceReader.count_steps(mut reader: ReferenceReader, steps: u64) fails { heap.HeapError } {
-    reader.steps += steps
-    if reader.steps > MAX_STEPS {
+    if steps > reader.steps_left {
         fail .TooTangled
     }
+    reader.steps_left -= steps
 }
 
 /// Follows the elements of a collection, and then all other objects that it is made of. Those are

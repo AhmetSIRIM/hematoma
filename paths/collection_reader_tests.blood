@@ -320,3 +320,13 @@ test "a collection that is not built as it should be ends the search" {
     hold(mut map, map.instance("java.util.HashMap", [("table", map.object_array(ARRAY, [class]))]))
     assert failure(map)?.contains("not an entry")
 }
+
+test "collections that share too many entries are refused" {
+    let sample = phone_sample(4)
+    let _ = sample.class("android.util.ArraySet", OBJECT, [("mArray", REFERENCE)])
+    let elements: Vec<u64> = Vec.filled(4200, item(mut sample))
+    let shared = sample.object_array(ARRAY, elements)
+    let sets = [sample.instance("android.util.ArraySet", [("mArray", shared)]) for _ in 0..4200]
+    hold(mut sample, sample.object_array(ARRAY, sets))
+    assert failure(sample)? == "the objects refer to each other in too many ways to follow them all"
+}
