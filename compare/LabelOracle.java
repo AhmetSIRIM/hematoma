@@ -158,6 +158,16 @@ public class LabelOracle {
     return classes.stream().map(HeapClass::getObjectId).toList();
   }
 
+  private static boolean hasName(HeapClass type) {
+    try {
+      type.getName();
+      return true;
+    } catch (RuntimeException why) {
+      return false;
+    }
+  }
+
+  /** Null when the heap dump does not tell them, or when one of them is not a class with a name. */
   private static List<HeapClass> interfaces(HeapClass type) {
     HeapField field = type.readStaticField("$class$ifTable");
     if (field == null || !field.getValue().isNonNullReference()) {
@@ -175,7 +185,7 @@ public class LabelOracle {
       // The methods of each interface follow it.
       if (i % 2 == 0) {
         HeapObject element = value.getAsObject();
-        if (!(element instanceof HeapClass)) {
+        if (!(element instanceof HeapClass) || !hasName((HeapClass) element)) {
           return null;
         }
         found.add((HeapClass) element);
