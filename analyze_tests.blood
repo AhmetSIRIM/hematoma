@@ -103,3 +103,37 @@ test "output that cannot be written is a failure" {
         }
     }
 }
+
+/// A terminal behind standard output, and a file behind standard error.
+layer StandardOutputIsTerminal: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        0
+    }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_text: str) {}
+    fn is_tty(fd: i32) -> bool {
+        fd == 1
+    }
+}
+
+test "standard output decides about colour" {
+    provide { StandardOutputIsTerminal, std.sys.Env.Empty } {
+        assert is_coloured(.Auto)
+    }
+}
+
+test "the report names the file without its folder" {
+    let formats: Vec<Vec<str>> = [[], ["--json"]]
+    for options in formats {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+            std.sys.Fs.create_dir("logs")?
+            fragment_sample(true).save("logs/a.hprof")?
+            let args: Vec<str> = ["analyze", "logs/a.hprof"]
+            args.append_cloned(options)
+            assert run(args) == 0
+            let text = std.sys.Stdio.Capture.stdout_text()?
+            assert text.contains(if options.is_empty() { "\nHeap dump file: a.hprof\n" } else { "\"heapDumpFile\":\"a.hprof\"" })
+        }
+    }
+}
