@@ -72,6 +72,7 @@ test "destroyed activities and contexts that lead to them are leaking" {
         // The window decides for these, but only an activity or a wrapper in it counts.
         let window = sample.instance("android.view.Window", [("mContext", dead)])
         let through_window = sample.instance(DECOR_CONTEXT, [("mBase", app), ("mPhoneWindow", window)])
+        let around_impl = sample.instance(DECOR_CONTEXT, [("mBase", base), ("mPhoneWindow", window)])
         let wrapped = sample.instance("android.view.Window", [("mContext", outer)])
         let through_wrapped = sample.instance(DECOR_CONTEXT, [("mBase", base), ("mPhoneWindow", wrapped)])
         // The base is an application, so the wrapper in the window is not followed.
@@ -81,7 +82,7 @@ test "destroyed activities and contexts that lead to them are leaking" {
         let _ = sample.instance(DECOR_CONTEXT, [("mBase", service), ("mPhoneWindow", wrapped)])
         add_services(mut sample, [0, service])
         provide { std.sys.MemFs } {
-            assert leaking_ids(sample)? == [dead, inner, outer, of_dead, through_window, through_wrapped]
+            assert leaking_ids(sample)? == [dead, inner, outer, of_dead, through_window, around_impl, through_wrapped]
         }
     }
 }
@@ -136,6 +137,29 @@ test "an activity of an old version does not tell that it is destroyed" {
     }
 }
 
+test "a decor context without a field for its window is followed like any wrapper" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class(WRAPPER, OBJECT, [("mBase", REFERENCE)])
+    let _ = sample.class("android.app.Activity", WRAPPER, [("mDestroyed", BOOLEAN)])
+    let _ = sample.class(DECOR_CONTEXT, WRAPPER, [])
+    let dead = sample.instance("android.app.Activity", [("mDestroyed", 1)])
+    let around = sample.instance(DECOR_CONTEXT, [("mBase", dead)])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == [dead, around]
+    }
+}
+
+test "an editor without its view and a window root without its context say nothing" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("android.view.ViewRootImpl", OBJECT, [("mView", REFERENCE)])
+    let _ = sample.instance("android.view.ViewRootImpl", [("mView", 0x1010)])
+    let _ = sample.class("android.widget.Editor", OBJECT, [])
+    let _ = sample.instance("android.widget.Editor", [])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)?.is_empty()
+    }
+}
+
 test "the root view of a window that is gone is leaking" {
     for id_size in [4u64, 8] {
         let sample = android_sample(id_size)
@@ -178,7 +202,9 @@ test "a service that is not a value in the map of services is leaking" {
         let alive = sample.instance("p.Sync", [])
         let stopped = sample.instance("p.Sync", [])
         let key = sample.instance("p.Sync", [])
-        add_services(mut sample, [key, alive, 0, 0, stopped])
+        let others = [sample.instance("p.Sync", []) for _ in 0..3]
+        // The map is in no order.
+        add_services(mut sample, [key, others[2], 0, alive, 0, others[1], 0, 0, 0, others[0], stopped])
         provide { std.sys.MemFs } {
             assert leaking_ids(sample)? == [stopped, key]
         }
@@ -295,10 +321,12 @@ test "a watched object is leaking without a look at the rules" {
     let _ = sample.class(LEGACY_CLASS, "java.lang.ref.Reference", [("key", REFERENCE), ("name", REFERENCE)])
     let key = sample.string("key")
     // The rule for this class would fail, because the outer context is null.
-    let watched = sample.instance("android.app.ContextImpl", [])
-    let _ = sample.instance(LEGACY_CLASS, [("referent", watched), ("key", key)])
+    let watched = [sample.instance("android.app.ContextImpl", []) for _ in 0..4]
+    for i in [2u64, 0, 3, 1] {
+        let _ = sample.instance(LEGACY_CLASS, [("referent", watched[i]), ("key", key)])
+    }
     provide { std.sys.MemFs } {
-        assert leaking_ids(sample)? == [watched]
+        assert leaking_ids(sample)? == watched
     }
 }
 

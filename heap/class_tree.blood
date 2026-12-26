@@ -130,20 +130,22 @@ priv fn nearest_gaps(classes: hprof.ClassTable, parents_first: [u32], is_gap: u3
     gaps
 }
 
-/// The classes with one of the names. `NONE` is the name of no class.
+/// The classes with this name, each of them once.
 priv fn classes_named(tree: ClassTree, name: Name) -> Vec<u32> {
     let classes: Vec<u32> = []
-    for text in [name.written, name.dotted] {
-        if text == hprof.NONE || (text == name.written && !classes.is_empty()) {
-            continue
-        }
-        let at = tree.by_name.view_of().partition_point { key => (key >> 32) < text.to_u64() }
-        while at < tree.by_name.len() && (tree.by_name[at] >> 32) == text.to_u64() {
-            classes.push((tree.by_name[at] & 0xffff_ffff).to_u32())
-            at += 1
-        }
+    add_classes_named(tree, name.written, mut classes)
+    if name.dotted != name.written {
+        add_classes_named(tree, name.dotted, mut classes)
     }
     classes
+}
+
+priv fn add_classes_named(tree: ClassTree, text: u32, mut classes: Vec<u32>) {
+    let at = tree.by_name.view_of().partition_point { key => (key >> 32) < text.to_u64() }
+    while at < tree.by_name.len() && (tree.by_name[at] >> 32) == text.to_u64() {
+        classes.push((tree.by_name[at] & 0xffff_ffff).to_u32())
+        at += 1
+    }
 }
 
 /// Some marked classes, and for every class the nearest of them among it and its parents.

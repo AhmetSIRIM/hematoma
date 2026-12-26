@@ -188,6 +188,8 @@ test "names are printed like in Shark" {
     let sample = SampleHeap.new(4)
     let _ = sample.class("p.A[]", "java.lang.Object", [])
     let array = sample.object_array("p.A[]", [])
+    // Android writes names with dots, so nothing in them is turned around.
+    let slashed = sample.class("[Lp/A;", "java.lang.Object", [])
     sample.dump.open_segment(0x1c)
     sample.dump.primitive_array(0x8000_0020, BYTE, 0, b"")
     sample.dump.instance(0x20, 0x1010, b"")
@@ -197,6 +199,7 @@ test "names are printed like in Shark" {
         let heap = Heap.open("a.hprof")?
         defer Heap.close(move heap)
         let texts = [heap.object_text(heap.index.objects.find(id) ?? hprof.NONE)? for id in [0x1010u64, array, 0x8000_0020, 0x20]]
+        assert heap.object_text(heap.index.objects.find(slashed) ?? hprof.NONE)? == "class [Lp/A;"
         assert texts[0] == "class java.lang.Object"
         assert texts[1] == "object array @$array of p.A[]"
         assert texts[2] == "primitive array @-2147483616 of byte[]"
@@ -206,7 +209,7 @@ test "names are printed like in Shark" {
 
 test "the names of a desktop JVM are turned into those of Android" {
     let dump = hprof.SampleDump.with_format("JAVA PROFILE 1.0.2", 8)
-    let names = ["java/lang/Object", "[[I", "[Lp/A;", "[J", "[", "[X", "p.B"]
+    let names = ["java/lang/Object", "[[I", "[Lp/A;", "[J", "[", "[X", "p.B", "[L"]
     for i in 0..names.len() {
         dump.text(i + 1, names[i])
         dump.class_name(0x100 + i, i + 1)
@@ -224,12 +227,14 @@ test "the names of a desktop JVM are turned into those of Android" {
         assert [heap.class_name(class)? for class in 0..4u32] == ["java.lang.Object", "int[][]", "p.A[]", "long[]"]
         assert !message_of(try heap.class_name(4)).is_empty()
         assert !message_of(try heap.class_name(5)).is_empty()
+        assert !message_of(try heap.class_name(7)).is_empty()
         let object = heap.name("java.lang.Object")?
-        assert heap.class_named(object) == .Some(0)
+        assert heap.class_named(object) == .Some(0) && heap.name("java.lang.Object")? == object
         assert heap.has_name(0, object)?
         // Shark sees that this class has the name, but does not find it by name.
         let dotted = heap.name("p.B")?
-        assert heap.has_name(6, dotted)?
+        assert heap.has_name(6, dotted)? && heap.is_a(6, dotted)?
+        assert heap.is_a(0, object)? && !heap.is_a(0, dotted)?
         assert heap.class_named(dotted).is_none()
     }
 }
@@ -285,6 +290,29 @@ test "many classes at the end of a long chain are looked up in little time" {
             assert heap.is_a(class, name)?
             assert !heap.is_a(class, string)?
         }
+    }
+}
+
+test "a value of another type is never true, and a static field needs a name" {
+    let sample = SampleHeap.new(4)
+    let _ = sample.class("p.A", "java.lang.Object", [("size", INT)])
+    let object = sample.instance("p.A", [("size", 1)])
+    sample.dump.open_segment(0x1c)
+    sample.dump.class_start(0x10, 0, 0)
+    sample.dump.bytes.push_u16_be(1)
+    sample.dump.id(0x7777)
+    sample.dump.bytes.push_byte(BYTE)
+    sample.dump.bytes.push_byte(1)
+    sample.dump.bytes.push_u16_be(0)
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let size = heap.key("p.A", "size")?
+        assert !heap.is_true(heap.index.objects.find(object) ?? hprof.NONE, size)?
+        let class = heap.index.classes.find(0x10) ?? hprof.NONE
+        assert message_of(try heap.static_value(class, "size")) == "class 10 or one of its fields has no name"
     }
 }
 

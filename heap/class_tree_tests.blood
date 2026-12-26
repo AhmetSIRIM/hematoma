@@ -32,6 +32,23 @@ fn walked_is_a(heap: Heap, class: u32, name: Name) -> bool fails { HeapError } {
     false
 }
 
+/// Whether the parents of the class are all there, and all fields in it and in them have names.
+fn has_all_field_names(heap: Heap, class: u32) -> bool {
+    let next: Option<u32> = .Some(class)
+    while next is .Some(current) {
+        for field in heap.index.classes.fields(current) {
+            if field.name == hprof.NONE {
+                return false
+            }
+        }
+        if heap.index.classes.lacks_parent(current) {
+            return false
+        }
+        next = heap.index.classes.parent(current)
+    }
+    true
+}
+
 test "lookups give the same answers as a walk over the parents" {
     let rng = std.rand.seeded(11)
     let names = ["p.A", "p.B", "p.C", "p.D"]
@@ -72,6 +89,21 @@ test "lookups give the same answers as a walk over the parents" {
             sample.save("a.hprof")?
             let heap = Heap.open("a.hprof")?
             defer Heap.close(move heap)
+            for class in 0..heap.index.classes.len().to_u32() {
+                let is_whole = has_all_field_names(heap, class)
+                match try heap.places(class) {
+                    .Ok(places) => {
+                        assert is_whole
+                        let last_end: u64 = 0
+                        for place in places {
+                            assert place.offset.to_u64() == last_end
+                            last_end += place.value_type.size(heap.index.header.id_size)
+                        }
+                        assert last_end == heap.values_len(class)?
+                    }
+                    .Err(_) => assert !is_whole
+                }
+            }
             for declaring in names {
                 let name = heap.name(declaring)?
                 for class in 0..heap.index.classes.len().to_u32() {
@@ -95,6 +127,7 @@ test "classes that share a slot in the table of last lookups cost little" {
     sample.dump.text(801, "p.Leaf")
     sample.dump.text(802, "a")
     sample.dump.class_name(0x100_000, 800)
+    sample.dump.class_name(0x200_000 + KNOWN_PLACE_COUNT, 801)
     sample.dump.open_segment(0x1c)
     sample.dump.class_start(0x100_000, 0, 8)
     sample.dump.bytes.push_u16_be(0)
@@ -103,9 +136,15 @@ test "classes that share a slot in the table of last lookups cost little" {
         sample.dump.id(802)
         sample.dump.bytes.push_byte(BYTE)
     }
-    for i in 0..=KNOWN_PLACE_COUNT {
+    for i in 0..KNOWN_PLACE_COUNT {
         sample.dump.plain_class(0x200_000 + i, 0x100_000)
     }
+    // The last one has a field in front of the others.
+    sample.dump.class_start(0x200_000 + KNOWN_PLACE_COUNT, 0x100_000, 8)
+    sample.dump.bytes.push_u16_be(0)
+    sample.dump.bytes.push_u16_be(1)
+    sample.dump.id(802)
+    sample.dump.bytes.push_byte(BYTE)
     sample.dump.close_segment()
     provide { std.sys.MemFs } {
         sample.save("a.hprof")?
@@ -114,6 +153,11 @@ test "classes that share a slot in the table of last lookups cost little" {
         let gone = heap.key("p.Wide", "gone")?
         let first = heap.index.classes.find(0x200_000) ?? hprof.NONE
         let last = heap.index.classes.find(0x200_000 + KNOWN_PLACE_COUNT) ?? hprof.NONE
+        let own = heap.key("p.Wide", "a")?
+        for _ in 0..10 {
+            let places = [heap.place(first, own)?, heap.place(last, own)?]
+            assert [if place is .Some(found) { found.offset } else { hprof.NONE } for place in places] == [0, 1]
+        }
         for _ in 0..400_000 {
             assert heap.place(first, gone)?.is_none() && heap.place(last, gone)?.is_none()
         }
