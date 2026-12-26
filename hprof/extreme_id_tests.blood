@@ -1,0 +1,40 @@
+namespace hprof
+
+/// The ids where arithmetic is most likely to go wrong, for both id sizes.
+fn extreme_ids(id_size: u64) -> Vec<u64> {
+    if id_size == 4 {
+        [0, 1, 2, 0x7fff_fffe, 0x7fff_ffff, 0x8000_0000, 0x8000_0001, 0xffff_fffe, 0xffff_ffff]
+    } else {
+        [
+            0, 1, 0x7fff_ffff, 0xffff_ffff, 0x1_0000_0000, 0x7fff_ffff_ffff_fffe, 0x7fff_ffff_ffff_ffff,
+            0x8000_0000_0000_0000, 0x8000_0000_0000_0001, 0xffff_ffff_0000_0000, 0xffff_ffff_ffff_ffff,
+        ]
+    }
+}
+
+test "a class id that is as far as possible from the only class is not found" {
+    let dump = SampleDump.new(8)
+    dump.open_segment(0x1c)
+    dump.plain_class(0x8000_0000_0000_0000, 0)
+    dump.instance(5, 0x7fff_ffff_ffff_ffff, b"")
+    dump.close_segment()
+    let index = index_of(dump.bytes)?
+    assert index.objects.class(index.objects.find(5) ?? NONE).is_none()
+}
+
+test "a lookup works for each pair of extreme ids" {
+    for id_size in [4u64, 8] {
+        let ids = extreme_ids(id_size)
+        for first in ids {
+            for second in ids {
+                let column = IdColumn.with_capacity(id_size, 2)
+                column.push(first)
+                column.push(second)
+                let sorted = SortedIds.from_places(column, column.sorted_places())
+                for id in ids {
+                    assert sorted.find(id).is_some() == (id == first || id == second)
+                }
+            }
+        }
+    }
+}

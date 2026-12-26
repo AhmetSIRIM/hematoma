@@ -139,7 +139,8 @@ pub fn SortedIds.find(sorted: SortedIds, id: u64) -> Option<u32> {
         return .None
     }
     let bucket = (key - lowest) >> sorted.shift
-    if bucket + 1 >= sorted.bucket_starts.len() {
+    // Not `bucket + 1`, which can be past the largest number.
+    if bucket >= sorted.bucket_starts.len() - 1 {
         return .None
     }
     let low = sorted.bucket_starts[bucket].to_u64()

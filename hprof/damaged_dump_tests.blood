@@ -160,3 +160,35 @@ test "a long line of parents is no loop" {
     assert index.classes.parent(4999) == .Some(4998)
     assert index.classes.parent(0).is_none()
 }
+
+test "random dumps full of extreme ids never trap" {
+    let rng = std.rand.seeded(77)
+    for id_size in [4u64, 8] {
+        let ids = extreme_ids(id_size)
+        let accepted: u64 = 0
+        for _ in 0..3000u64 {
+            let dump = SampleDump.new(id_size)
+            for _ in 0..rng.below(3) {
+                dump.text(ids[rng.below(ids.len())], "x")
+                dump.class_name(ids[rng.below(ids.len())], ids[rng.below(ids.len())])
+            }
+            dump.open_segment(0x1c)
+            for _ in 0..1 + rng.below(6) {
+                let id = ids[rng.below(ids.len())]
+                let other = ids[rng.below(ids.len())]
+                match rng.below(5) {
+                    0 => dump.plain_class(id, other)
+                    1 => dump.instance(id, other, b"")
+                    2 => dump.object_array(id, other, [other])
+                    3 => dump.primitive_array(id, 8, 0, b"")
+                    _ => dump.root(0x07, id, 0)
+                }
+            }
+            dump.close_segment()
+            if refusal_of(dump.bytes)?.is_empty() {
+                accepted += 1
+            }
+        }
+        assert accepted > 1000
+    }
+}
