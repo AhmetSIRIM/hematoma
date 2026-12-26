@@ -77,6 +77,14 @@ test "colour marks the suspects and changes no character" {
     assert !plain.contains("\u{1b}")
     assert coloured.contains("│    ↓ App.\u{1b}[1;31mnext\u{1b}[0m\n│          \u{1b}[1;31m~~~~\u{1b}[0m\n")
     assert coloured.contains("↓ static Holder.it\n")
+    for part in [
+        "\u{1b}[1mHEAP ANALYSIS RESULT\u{1b}[0m", "\u{1b}[1m1 APPLICATION LEAKS\u{1b}[0m", "\u{1b}[1m0 LIBRARY LEAKS\u{1b}[0m"
+        "\u{1b}[1m1 UNREACHABLE OBJECTS\u{1b}[0m", "\u{1b}[1mMETADATA\u{1b}[0m", "├─ p.App instance"
+        "╰→ \u{1b}[1mp.Main\u{1b}[0m instance", "Leaking: \u{1b}[32mNO\u{1b}[0m (", "Leaking: \u{1b}[33mUNKNOWN\u{1b}[0m\n"
+        "Leaking: \u{1b}[31mYES\u{1b}[0m (",
+    ] {
+        assert coloured.contains(part)
+    }
     let stripped = coloured.clone()
     for code in ["0", "1", "1;31", "31", "32", "33"] {
         stripped = stripped.replace("\u{1b}[${code}m", "")
@@ -120,4 +128,76 @@ test "the roots have the words of Shark" {
         "Monitor (anything that called the wait() or notify() methods, or that is synchronized.)", "Thread object",
         "Root JNI monitor",
     ]
+}
+
+test "all texts of the heap dump are shown without control characters" {
+    let sample = app_sample()
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE), ("next", REFERENCE)])
+    let _ = sample.class("p.\u{1b}Gone", ACTIVITY, [])
+    // Nothing holds this one.
+    let _ = sample.instance("p.\u{1b}Gone", [("mDestroyed", 1)])
+    let end = activity(mut sample, true, 0)
+    watch(mut sample, end, "why\u{1b}", true)
+    paths.hold(mut sample, sample.instance("java.lang.Thread", [("name", sample.string("io\u{1b}")), ("next", end)]))
+    let analysis = analyzed(sample)?
+    analysis.metadata.process_name = .Some("app\u{1b}")
+    provide { std.sys.Stdio.Capture } {
+        analysis.write_text("a\u{1b}\n.hprof", false)?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert !text.contains("\u{1b}")
+        for part in [
+            "\np.\\u001bGone instance\n", "Leaking: YES (ObjectWatcher was watching this because why\\u001b and "
+            "\n│    Thread name: 'io\\u001b'\n", "\nApp process name: app\\u001b\n", "\nHeap dump file: a\\u001b\\u000a.hprof\n",
+        ] {
+            assert text.contains(part)
+        }
+    }
+}
+
+test "what a local variable holds has no name" {
+    let sample = app_sample()
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+    let thread = sample.instance("java.lang.Thread", [])
+    paths.root(mut sample, 8, thread, 8)
+    paths.root(mut sample, 3, activity(mut sample, true, 0), 8)
+    let text = text_of(sample, false)?
+    assert text.contains("\n│    ↓ Thread<Java Local>\n│            ~~~~~~~~~~~~\n")
+    assert text.contains("\nSignature: ${sha1("java.lang.Thread<Java Local>")}\n")
+}
+
+test "objects on the way and objects that nothing holds have labels" {
+    let sample = app_sample()
+    let alone = activity(mut sample, true, 0)
+    watch(mut sample, alone, "", true)
+    let end = activity(mut sample, true, 0)
+    let first = chain(mut sample, ["watched"], end)
+    paths.hold(mut sample, first)
+    let text = text_of(sample, false)?
+    assert text.contains("\n│    key = the key\n│    watchDurationMillis = 50\n")
+    assert text.contains("\n\u{200b}  key = the key\n\u{200b}  watchDurationMillis = 50\n")
+    assert json_of(sample)?.split("\"labels\":[\"key = the key\",\"watchDurationMillis = 50\"").len() == 3
+}
+
+test "a primitive array has the name of its elements" {
+    let sample = app_sample()
+    let end = sample.primitive_array(10, 1, b"\0\0\0\0")
+    watch(mut sample, end, "", true)
+    paths.hold(mut sample, sample.instance("p.Node", [("next", end)]))
+    assert text_of(sample, false)?.contains("\n╰→ int[] array\n")
+    let json = json_of(sample)?
+    assert json.contains("\"className\":\"int[]\",\"type\":\"array\"")
+}
+
+test "an unreachable object without a reason of its own says what it is" {
+    let sample = app_sample()
+    let _ = activity(mut sample, true, 0)
+    let analysis = analyzed(sample)?
+    analysis.unreachable[0].leaking = NO_TEXT
+    provide { std.sys.Stdio.Capture } {
+        analysis.write_text("a.hprof", false)?
+        analysis.write_json("a.hprof", "1.2.3")?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("Leaking: YES (This is a leaking object)\n")
+        assert text.contains("\"statusReason\":\"This is a leaking object\"")
+    }
 }
