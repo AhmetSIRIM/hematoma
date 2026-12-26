@@ -16,24 +16,25 @@ enum Tone {
 struct ReportOutput {
     priv out: std.io.StdoutWriter
     priv is_coloured: bool
-    priv is_measured: bool
+    /// The most bytes when it only measures.
+    priv limit: Option<u64>
     priv len: u64
 }
 
 pub fn ReportOutput.new(is_coloured: bool) -> ReportOutput {
-    ReportOutput { out: std.io.StdoutWriter.new(), is_coloured, is_measured: false, len: 0 }
+    ReportOutput { out: std.io.StdoutWriter.new(), is_coloured, limit: .None, len: 0 }
 }
 
-/// Counts the bytes, writes nothing, and fails when they are too many. A report that will be too long
+/// Counts the bytes, writes nothing, and fails when they are more than `limit`. A report that will be too long
 /// is found out this way before its first byte is written.
-pub fn ReportOutput.measuring() -> ReportOutput {
-    ReportOutput { out: std.io.StdoutWriter.new(), is_coloured: false, is_measured: true, len: 0 }
+pub fn ReportOutput.measuring(limit: u64) -> ReportOutput {
+    ReportOutput { out: std.io.StdoutWriter.new(), is_coloured: false, limit: .Some(limit), len: 0 }
 }
 
 pub fn ReportOutput.write(mut output: ReportOutput, text: [u8]) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
-    if output.is_measured {
+    if output.limit is .Some(limit) {
         output.len += text.len()
-        if output.len > MAX_REPORT_LEN {
+        if output.len > limit {
             fail ReportError.TooLong
         }
         return

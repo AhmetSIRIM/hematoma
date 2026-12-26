@@ -37,7 +37,7 @@ test "a few long texts cannot take all memory, and repeats of one come to an end
 test "a report that would be too long is found out without writing" {
     let part = " ".repeat(1_048_576)
     provide { std.sys.Stdio.Capture } {
-        let output = ReportOutput.measuring()
+        let output = ReportOutput.measuring(MAX_REPORT_LEN)
         for _ in 0..4096 {
             output.write(part)?
         }

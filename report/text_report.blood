@@ -7,7 +7,12 @@ const LINE: str = "====================================\n"
 /// Writes the report as `shark-cli analyze` prints it. `file_name` takes the place of what Shark says
 /// about its own run at the end.
 pub fn Analysis.write_text(analysis: Analysis, file_name: str, is_coloured: bool) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
-    let measure = ReportOutput.measuring()
+    analysis.write_text_within(file_name, is_coloured, MAX_REPORT_LEN)?
+}
+
+/// Writes nothing when the report has more than `limit` bytes.
+fn Analysis.write_text_within(analysis: Analysis, file_name: str, is_coloured: bool, limit: u64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    let measure = ReportOutput.measuring(limit)
     analysis.write_text_to(mut measure, file_name)?
     let output = ReportOutput.new(is_coloured)
     analysis.write_text_to(mut output, file_name)?
