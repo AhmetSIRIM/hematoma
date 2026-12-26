@@ -30,6 +30,10 @@ while read -r _ name; do
     samples+=("${cache}/dumps/${name}")
   fi
 done <compare/SHA256SUMS
+if ((${#samples[@]} == 0)); then
+  echo "compare/SHA256SUMS lists no heap dump" >&2
+  exit 1
+fi
 
 blood build -o hematoma
 
@@ -64,4 +68,4 @@ for mode in "${modes[@]}"; do
 done
 
 echo "${same} of ${total} the same"
-((same == total))
+((total > 0 && same == total))
