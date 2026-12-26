@@ -1,0 +1,224 @@
+namespace heap
+
+/// A field that is asked for by the class that declares it and its own name. Looking it up in an
+/// instance of any class is quick, because its place is kept for each class.
+@derive(Copy, Eq)
+pub struct FieldKey {
+    priv index: u32
+}
+
+priv struct KeyedField {
+    declaring: Name
+    /// The index of the name of the field, or `NONE`.
+    field: u32
+    /// Both names, for messages.
+    text: str
+}
+
+/// Where a field stands in the instances of one class.
+@derive(Copy, Eq)
+pub struct FieldPlace {
+    /// The class that declares it.
+    pub declaring: u32
+    /// The index of its name.
+    pub name: u32
+    /// Bytes from the first value of the instance to this one.
+    pub offset: u32
+    pub value_type: hprof.ValueType
+}
+
+/// The answer to a lookup, kept for the next one.
+@derive(Copy)
+priv struct KnownPlace {
+    class: u32
+    key: u32
+    place: Option<FieldPlace>
+    /// Bytes that an instance needs for this answer to be right.
+    needed_len: u32
+}
+
+const KNOWN_PLACE_COUNT: u64 = 1024
+
+priv fn no_known_places() -> Vec<KnownPlace> {
+    Vec.filled(KNOWN_PLACE_COUNT, KnownPlace { class: hprof.NONE, key: hprof.NONE, place: .None, needed_len: 0 })
+}
+
+/// The key of the field `name` that the class `declaring` declares. Asking twice gives the same key.
+pub fn Heap.key(mut heap: Heap, declaring: str, name: str) -> FieldKey needs { std.sys.Fs } fails { HeapError } {
+    try { find_key(mut heap.file, heap.index, mut heap.keys, declaring, name)? } catch { why => fail HeapError.Unusable(why) }
+}
+
+priv fn find_key(mut file: hprof.HeapFile, index: hprof.HeapIndex, mut keys: Vec<KeyedField>, declaring: str, name: str) -> FieldKey needs { std.sys.Fs } fails { hprof.DumpError } {
+    let text = "$declaring.$name"
+    if (keys.find_index { key => key.text == text }) is .Some(known) {
+        return FieldKey { index: known.to_u32() }
+    }
+    let field = index.texts.find_bytes(mut file, name)? ?? hprof.NONE
+    keys.push(KeyedField { declaring: find_name(mut file, index, declaring)?, field, text })
+    FieldKey { index: keys.len().to_u32() - 1 }
+}
+
+/// The names of the class and the field that the key stands for.
+pub fn Heap.key_text(heap: Heap, key: FieldKey) -> view str {
+    heap.keys[key.index.to_u64()].text
+}
+
+/// Where the instances of a class hold a field. `None` when neither the class nor a parent
+/// declares it.
+pub fn Heap.place(mut heap: Heap, class: u32, key: FieldKey) -> Option<FieldPlace> fails { HeapError } {
+    heap.known_place(class, key)?.place
+}
+
+@inline
+priv fn Heap.known_place(mut heap: Heap, class: u32, key: FieldKey) -> KnownPlace fails { HeapError } {
+    let slot = (class.to_u64() * 31 + key.index.to_u64()) % KNOWN_PLACE_COUNT
+    let known = heap.known_places[slot]
+    if known.class == class && known.key == key.index {
+        return known
+    }
+    let found = heap.find_place(class, key)?
+    heap.known_places[slot] = found
+    found
+}
+
+priv fn Heap.find_place(heap: Heap, class: u32, key: FieldKey) -> KnownPlace fails { HeapError } {
+    let wanted = heap.keys[key.index.to_u64()]
+    let offset: u32 = 0
+    let next: Option<u32> = .Some(class)
+    while next is .Some(declaring) {
+        let fields = heap.index.classes.fields(declaring)
+        let is_wanted = !fields.is_empty() && heap.has_name(declaring, wanted.declaring)?
+        for field in fields {
+            if field.name == hprof.NONE {
+                fail .NoName(heap.index.classes.id(declaring))
+            }
+            let end = offset + field.value_type.size(heap.index.header.id_size).to_u32()
+            if is_wanted && field.name == wanted.field {
+                let place = FieldPlace { declaring, name: field.name, offset, value_type: field.value_type }
+                return KnownPlace { class, key: key.index, place: .Some(place), needed_len: end }
+            }
+            offset = end
+        }
+        next = heap.parent(declaring)?
+    }
+    KnownPlace { class, key: key.index, place: .None, needed_len: offset }
+}
+
+/// All fields in the instances of a class: its own first, then those of its parent, and so on.
+pub fn Heap.places(heap: Heap, class: u32) -> Vec<FieldPlace> fails { HeapError } {
+    let places: Vec<FieldPlace> = []
+    let offset: u32 = 0
+    let next: Option<u32> = .Some(class)
+    while next is .Some(declaring) {
+        for field in heap.index.classes.fields(declaring) {
+            if field.name == hprof.NONE {
+                fail .NoName(heap.index.classes.id(declaring))
+            }
+            places.push(FieldPlace { declaring, name: field.name, offset, value_type: field.value_type })
+            offset += field.value_type.size(heap.index.header.id_size).to_u32()
+        }
+        next = heap.parent(declaring)?
+    }
+    places
+}
+
+/// Bytes that the values of all fields take in an instance of the class.
+pub fn Heap.values_len(heap: Heap, class: u32) -> u64 fails { HeapError } {
+    let len: u64 = 0
+    let next: Option<u32> = .Some(class)
+    while next is .Some(current) {
+        len += heap.index.classes.fields_len(current).to_u64()
+        next = heap.parent(current)?
+    }
+    len
+}
+
+/// Where the values of an instance start in the file. Fails when it has fewer than `needed_len`
+/// bytes of them.
+@inline
+priv fn Heap.values_at(mut heap: Heap, instance: u32, needed_len: u64) -> u64 needs { std.sys.Fs } fails { HeapError } {
+    let at = heap.index.objects.position(instance) + 2 * heap.index.header.id_size + 4
+    if heap.value_at(at, .Int)?.bits < needed_len {
+        fail .ShortInstance(heap.id(instance))
+    }
+    at + 4
+}
+
+/// The first `len` bytes of the values of an instance, until the next read. `FieldPlace.offset`
+/// counts from their start.
+pub fn Heap.values(mut heap: Heap, instance: u32, len: u64) -> [u8] needs { std.sys.Fs } fails { HeapError } {
+    let at = heap.values_at(instance, len)?
+    heap.bytes_at(at, len)?
+}
+
+/// The value of an instance at a place that belongs to its class.
+@inline
+pub fn Heap.value_in(mut heap: Heap, instance: u32, place: FieldPlace) -> Value needs { std.sys.Fs } fails { HeapError } {
+    let offset = place.offset.to_u64()
+    let at = heap.values_at(instance, offset + place.value_type.size(heap.index.header.id_size))?
+    heap.value_at(at + offset, place.value_type)?
+}
+
+/// The value of a field of an instance, or `None` when its class has no such field.
+pub fn Heap.get(mut heap: Heap, instance: u32, key: FieldKey) -> Option<Value> needs { std.sys.Fs } fails { HeapError } {
+    let known = heap.known_place(heap.class_of(instance)?, key)?
+    if known.place is .Some(place) {
+        return .Some(heap.value_in(instance, place)?)
+    }
+    // Shark reads all values before it knows that the field is missing.
+    let _ = heap.values_at(instance, known.needed_len.to_u64())?
+    .None
+}
+
+/// The value of a field that every instance must have.
+pub fn Heap.need(mut heap: Heap, instance: u32, key: FieldKey) -> Value needs { std.sys.Fs } fails { HeapError } {
+    if heap.get(instance, key)? is .Some(value) { value } else { fail .NoField { id: heap.id(instance), field: heap.key_text(key).to_owned() } }
+}
+
+/// The instance that a field leads to. Fails when the field is missing, null, or leads to an array
+/// or a class.
+pub fn Heap.need_instance(mut heap: Heap, instance: u32, key: FieldKey) -> u32 needs { std.sys.Fs } fails { HeapError } {
+    let value = heap.need(instance, key)?
+    if heap.target_instance(value)? is .Some(target) { target } else { fail heap.wrong_field(instance, key, "a reference to an instance") }
+}
+
+pub fn Heap.need_bool(mut heap: Heap, instance: u32, key: FieldKey) -> bool needs { std.sys.Fs } fails { HeapError } {
+    if heap.need(instance, key)?.as_bool() is .Some(flag) { flag } else { fail heap.wrong_field(instance, key, "a boolean") }
+}
+
+pub fn Heap.need_int(mut heap: Heap, instance: u32, key: FieldKey) -> i32 needs { std.sys.Fs } fails { HeapError } {
+    if heap.need(instance, key)?.as_int() is .Some(number) { number } else { fail heap.wrong_field(instance, key, "an int") }
+}
+
+pub fn Heap.need_long(mut heap: Heap, instance: u32, key: FieldKey) -> i64 needs { std.sys.Fs } fails { HeapError } {
+    if heap.need(instance, key)?.as_long() is .Some(number) { number } else { fail heap.wrong_field(instance, key, "a long") }
+}
+
+/// The int in a field, or `None` when the field is missing or has another type.
+pub fn Heap.get_int(mut heap: Heap, instance: u32, key: FieldKey) -> Option<i32> needs { std.sys.Fs } fails { HeapError } {
+    if heap.get(instance, key)? is .Some(value) { value.as_int() } else { .None }
+}
+
+/// Whether the field exists, is a boolean, and is true.
+pub fn Heap.is_true(mut heap: Heap, instance: u32, key: FieldKey) -> bool needs { std.sys.Fs } fails { HeapError } {
+    if heap.get(instance, key)? is .Some(value) { value.as_bool() ?? false } else { false }
+}
+
+/// The error for a field that holds something else than `expected`.
+pub fn Heap.wrong_field(heap: Heap, instance: u32, key: FieldKey, expected: str) -> HeapError {
+    .WrongField { id: heap.id(instance), field: heap.key_text(key).to_owned(), expected: expected.clone() }
+}
+
+/// The value of the first static field with this name that the class itself declares.
+pub fn Heap.static_value(mut heap: Heap, class: u32, name: str) -> Option<Value> needs { std.sys.Fs } fails { HeapError } {
+    let wanted = try { heap.index.texts.find_bytes(mut heap.file, name)? ?? hprof.NONE } catch { why => fail HeapError.Unusable(why) }
+    for field in heap.index.classes.statics(class) {
+        if field.name == hprof.NONE {
+            fail .NoName(heap.index.classes.id(class))
+        }
+        if field.name == wanted {
+            return .Some(Value { bits: field.bits, value_type: field.value_type })
+        }
+    }
+    .None
+}

@@ -1,0 +1,112 @@
+namespace heap
+
+/// The name of a class as Shark prints it, such as `java.lang.String[]`.
+pub fn Heap.class_name(mut heap: Heap, class: u32) -> str needs { std.sys.Fs } fails { HeapError } {
+    let id = heap.index.classes.id(class)
+    let .Some(name) = heap.index.classes.name(class) else { fail .NoName(id) }
+    let written = std.text.from_utf8_lossy(heap.text_bytes(name)?)
+    if heap.index.header.is_android {
+        return written
+    }
+    let dotted = written.replace("/", ".")
+    if !dotted.starts_with("[") {
+        return dotted
+    }
+    // A desktop JVM writes the type of an array as in a class file, such as `[[I`.
+    let letter_at: u64 = 0
+    for i in 0..dotted.len() {
+        if dotted.byte(i) == '[' {
+            letter_at = i + 1
+        }
+    }
+    if letter_at == dotted.len() {
+        fail .NoName(id)
+    }
+    let element = match dotted.byte(letter_at) {
+        'L' => {
+            // The last character is a semicolon.
+            let last = dotted.floor_char_boundary(dotted.len() - 1)
+            if last == letter_at {
+                fail .NoName(id)
+            }
+            dotted[letter_at + 1..last].clone()
+        }
+        'Z' => "boolean"
+        'C' => "char"
+        'F' => "float"
+        'D' => "double"
+        'B' => "byte"
+        'S' => "short"
+        'I' => "int"
+        'J' => "long"
+        _ => fail .NoName(id)
+    }
+    for _ in 0..letter_at {
+        element.push("[]")
+    }
+    element
+}
+
+/// The part of the name after the packages.
+pub fn simple_name(name: str) -> str {
+    let start: u64 = 0
+    for i in 0..name.len() {
+        if name.byte(i) == '.' {
+            start = i + 1
+        }
+    }
+    name[start..]
+}
+
+/// The name of a field.
+pub fn Heap.field_name(mut heap: Heap, place: FieldPlace) -> str needs { std.sys.Fs } fails { HeapError } {
+    std.text.from_utf8_lossy(heap.text_bytes(place.name)?)
+}
+
+priv fn Heap.text_bytes(mut heap: Heap, text: u32) -> [u8] needs { std.sys.Fs } fails { HeapError } {
+    try { heap.index.texts.bytes(mut heap.file, text)? } catch { why => fail HeapError.Unusable(why) }
+}
+
+/// The name of the class of an instance or array, or the name of the class that a class object
+/// stands for.
+pub fn Heap.class_name_of(mut heap: Heap, object: u32) -> str needs { std.sys.Fs } fails { HeapError } {
+    if heap.index.objects.element_type(object) is .Some(element) {
+        return match element {
+            .Reference => "java.lang.Object[]"
+            .Boolean => "boolean[]"
+            .Char => "char[]"
+            .Float => "float[]"
+            .Double => "double[]"
+            .Byte => "byte[]"
+            .Short => "short[]"
+            .Int => "int[]"
+            .Long => "long[]"
+        }
+    }
+    let class = heap.class_of(object)?
+    heap.class_name(class)?
+}
+
+/// The object as Shark names it in a report, such as `instance @4096 of java.lang.String`.
+pub fn Heap.object_text(mut heap: Heap, object: u32) -> str needs { std.sys.Fs } fails { HeapError } {
+    let name = heap.class_name_of(object)?
+    let kind = match heap.index.objects.kind(object) {
+        .Class => return "class $name"
+        .Instance => "instance"
+        .ObjectArray => "object array"
+        .PrimitiveArray => "primitive array"
+    }
+    "$kind @${heap.signed_id(object)} of $name"
+}
+
+/// The id as Shark prints it: as a signed number, so half of the ids are negative.
+pub fn Heap.signed_id(heap: Heap, object: u32) -> i64 {
+    let id = heap.id(object)
+    if heap.index.header.id_size == 4 { id.to_i32().to_i64() } else { id.to_i64() }
+}
+
+/// Bytes in the record of a class. Shark counts them as the size of the class.
+pub fn Heap.class_record_len(mut heap: Heap, class_object: u32) -> u64 needs { std.sys.Fs } fails { HeapError } {
+    let at = heap.index.objects.position(class_object)
+    try { hprof.class_record_len(mut heap.file, at, heap.index.header.id_size)? } catch { why => fail HeapError.Unusable(why) }
+}

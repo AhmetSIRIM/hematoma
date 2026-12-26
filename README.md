@@ -18,7 +18,8 @@ The exit code is 0 when all is well, 1 when the file cannot be read or is damage
 - `hprof/` reads a heap dump once, from front to back, into an index with a small number for every object,
   class and name. Texts, and the values of instances and arrays, stay in the file and are read when they are
   needed. The values of static fields are kept in memory.
-- The folder above it holds the commands.
+- `heap/` reads the objects on top of that index: classes, fields, elements and strings.
+- The folder above them holds the commands.
 
 A heap dump is untrusted input, so every length in it is checked before it is used.
 

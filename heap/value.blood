@@ -1,0 +1,32 @@
+namespace heap
+
+/// The value of a field, a static field or an element. Like in Shark, a value is only read as the
+/// type that it has: `as_int` of a short is `None`.
+@derive(Copy, Eq)
+pub struct Value {
+    /// The bytes of the value as a number. For a reference, the id of the object.
+    pub bits: u64
+    pub value_type: hprof.ValueType
+}
+
+pub fn Value.as_bool(value: Value) -> Option<bool> {
+    if value.value_type is .Boolean { .Some(value.bits != 0) } else { .None }
+}
+
+pub fn Value.as_int(value: Value) -> Option<i32> {
+    if value.value_type is .Int { .Some(value.bits.to_i32()) } else { .None }
+}
+
+pub fn Value.as_long(value: Value) -> Option<i64> {
+    if value.value_type is .Long { .Some(value.bits.to_i64()) } else { .None }
+}
+
+/// The id that a reference holds, or `None` for the null reference and for other types.
+pub fn Value.as_id(value: Value) -> Option<u64> {
+    if value.value_type is .Reference && value.bits != 0 { .Some(value.bits) } else { .None }
+}
+
+/// Whether this is the null reference. A value of another type is not.
+pub fn Value.is_null(value: Value) -> bool {
+    value.value_type is .Reference && value.bits == 0
+}

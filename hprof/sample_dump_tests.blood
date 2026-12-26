@@ -9,8 +9,12 @@ struct SampleDump {
 }
 
 fn SampleDump.new(id_size: u64) -> SampleDump {
+    SampleDump.with_format("JAVA PROFILE 1.0.3", id_size)
+}
+
+fn SampleDump.with_format(format: str, id_size: u64) -> SampleDump {
     let bytes = std.bytes.Bytes.new()
-    bytes.push_str("JAVA PROFILE 1.0.3")
+    bytes.push_str(format)
     bytes.push_byte(0)
     bytes.push_u32_be(id_size.to_u32())
     bytes.push_u64_be(1_700_000_000_000)

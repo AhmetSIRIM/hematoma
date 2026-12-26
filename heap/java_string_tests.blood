@@ -1,0 +1,93 @@
+namespace heap
+
+/// How one string is written, and what Shark reads from it. `None` where Shark fails.
+struct StringCase {
+    fields: Vec<(str, u8)>
+    values: Vec<(str, u64)>
+    /// The type of the array that `value` leads to, or 0 to leave `value` as it is.
+    array_type: u8
+    bytes: Vec<u8>
+    expected: Option<str>
+}
+
+fn chars_of(units: Vec<u16>) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    for unit in units {
+        bytes.push_u16_be(unit)
+    }
+    bytes.into_vec()
+}
+
+test "strings are read like in Shark" {
+    let old: Vec<(str, u8)> = [("value", REFERENCE), ("offset", INT), ("count", INT)]
+    let middle: Vec<(str, u8)> = [("value", REFERENCE), ("count", INT)]
+    let desktop: Vec<(str, u8)> = [("value", REFERENCE), ("coder", BYTE)]
+    let abcdef = chars_of(['a', 'b', 'c', 'd', 'e', 'f'])
+    let minus_one: u64 = 0xffff_ffff
+    let cases: Vec<StringCase> = [
+        StringCase { fields: old.clone(), values: [("offset", 2), ("count", 3)], array_type: CHAR, bytes: abcdef.clone(), expected: .Some("cde") }
+        StringCase { fields: old.clone(), values: [("offset", 4), ("count", 9)], array_type: CHAR, bytes: abcdef.clone(), expected: .Some("ef") }
+        StringCase { fields: old.clone(), values: [("offset", 8), ("count", 1)], array_type: CHAR, bytes: abcdef.clone(), expected: .None }
+        StringCase { fields: old.clone(), values: [("offset", minus_one), ("count", 2)], array_type: CHAR, bytes: abcdef.clone(), expected: .None }
+        StringCase { fields: old.clone(), values: [("offset", 3), ("count", minus_one)], array_type: CHAR, bytes: abcdef.clone(), expected: .None }
+        StringCase { fields: old.clone(), values: [("offset", 1), ("count", 0x7fff_ffff)], array_type: CHAR, bytes: abcdef.clone(), expected: .None }
+        // The count alone does not cut the text, but 0 makes it empty without a look at the array.
+        StringCase { fields: middle.clone(), values: [("count", 2)], array_type: CHAR, bytes: abcdef.clone(), expected: .Some("abcdef") }
+        StringCase { fields: middle.clone(), values: [("count", 0)], array_type: 0, bytes: [], expected: .Some("") }
+        StringCase { fields: middle.clone(), values: [("count", 1)], array_type: 0, bytes: [], expected: .None }
+        StringCase { fields: middle.clone(), values: [("count", 1), ("value", 0x1010)], array_type: 0, bytes: [], expected: .None }
+        StringCase { fields: middle.clone(), values: [("count", 1), ("value", 0x999)], array_type: 0, bytes: [], expected: .None }
+        StringCase { fields: middle.clone(), values: [("count", 1)], array_type: INT, bytes: [0, 0, 0, 1], expected: .None }
+        // Each half of a pair is read alone.
+        StringCase { fields: middle.clone(), values: [("count", 4)], array_type: CHAR, bytes: chars_of(['a', 0xd83d, 0xde00, 0xe9]), expected: .Some("a\u{fffd}\u{fffd}\u{e9}") }
+        // Bytes are UTF-8, whatever the other fields say.
+        StringCase { fields: middle.clone(), values: [("count", 1)], array_type: BYTE, bytes: std.bytes.of_str("caf\u{e9}"), expected: .Some("caf\u{e9}") }
+        StringCase { fields: middle.clone(), values: [("count", 4)], array_type: BYTE, bytes: ['c', 'a', 'f', 0xe9], expected: .Some("caf\u{fffd}") }
+        StringCase { fields: desktop.clone(), values: [("coder", 1)], array_type: BYTE, bytes: ['h', 0, 'i', 0], expected: .Some("h\0i\0") }
+        StringCase { fields: desktop.clone(), values: [], array_type: BYTE, bytes: [], expected: .Some("") }
+    ]
+    for id_size in [4u64, 8] {
+        for case in cases {
+            let sample = SampleHeap { dump: hprof.SampleDump.new(id_size), texts: [], classes: [], last_id: 0x1000 }
+            let _ = sample.class("java.lang.Object", "", [])
+            let _ = sample.class("java.lang.String", "java.lang.Object", case.fields.clone())
+            let values = case.values.clone()
+            if case.array_type != 0 {
+                let size: u64 = if case.array_type == CHAR { 2 } else if case.array_type == INT { 4 } else { 1 }
+                values.push(("value", sample.primitive_array(case.array_type, case.bytes.len() / size, case.bytes)))
+            }
+            let id = sample.instance("java.lang.String", values)
+            provide { std.sys.MemFs } {
+                sample.save("a.hprof")?
+                let heap = Heap.open("a.hprof")?
+                defer Heap.close(move heap)
+                let read = (try heap.string(Value { bits: id, value_type: .Reference })).ok()
+                if case.expected is .Some(text) {
+                    assert read == .Some(.Some(text.clone()))
+                } else {
+                    assert read.is_none()
+                }
+            }
+        }
+    }
+}
+
+test "only a string has a text" {
+    let sample = SampleHeap.new(4)
+    let _ = sample.class("p.String", "java.lang.String", [])
+    let string = sample.string("DESTROYED")
+    let derived = sample.instance("p.String", [])
+    let array = sample.chars("DESTROYED")
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        for id in [derived, array, 0, 0x999, 0x1010] {
+            assert heap.string(Value { bits: id, value_type: .Reference })?.is_none()
+        }
+        assert heap.string(Value { bits: string, value_type: .Int })?.is_none()
+        let .Some(text) = heap.text(Value { bits: string, value_type: .Reference })? else { fail std.NotFound {} }
+        assert heap.is_text(text, "DESTROYED")?
+        assert !heap.is_text(text, "DESTROYEE")? && !heap.is_text(text, "DESTROYE")?
+    }
+}

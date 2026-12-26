@@ -1,0 +1,61 @@
+namespace heap
+
+/// The name of a class, looked up once and then compared as a number. A name that is not in the
+/// heap dump can be looked up too; no class has it.
+@derive(Copy, Eq)
+pub struct Name {
+    /// The index of the text with dots between the packages, or `NONE`.
+    priv dotted: u32
+    /// The index of the text as the names of classes are written in this file, or `NONE`.
+    priv written: u32
+}
+
+pub fn Heap.name(mut heap: Heap, name: str) -> Name needs { std.sys.Fs } fails { HeapError } {
+    try { find_name(mut heap.file, heap.index, name)? } catch { why => fail HeapError.Unusable(why) }
+}
+
+priv fn find_name(mut file: hprof.HeapFile, index: hprof.HeapIndex, name: str) -> Name needs { std.sys.Fs } fails { hprof.DumpError } {
+    let dotted = index.texts.find_bytes(mut file, name)? ?? hprof.NONE
+    // A desktop JVM writes slashes. Shark reads them as dots, but also takes dots as they are.
+    let written = if index.header.is_android { dotted } else { index.texts.find_bytes(mut file, name.replace(".", "/"))? ?? hprof.NONE }
+    Name { dotted, written }
+}
+
+/// The class that Shark finds by this name. Several classes can have it.
+pub fn Heap.class_named(heap: Heap, name: Name) -> Option<u32> {
+    heap.index.classes.find_named(name.written)
+}
+
+/// Whether this very class has the name.
+@inline
+pub fn Heap.has_name(heap: Heap, class: u32, name: Name) -> bool fails { HeapError } {
+    let .Some(text) = heap.index.classes.name(class) else { fail .NoName(heap.index.classes.id(class)) }
+    text == name.written || text == name.dotted
+}
+
+/// The class that a class extends, or `None` for the last one.
+@inline
+pub fn Heap.parent(heap: Heap, class: u32) -> Option<u32> fails { HeapError } {
+    let parent = heap.index.classes.parent(class)
+    if parent.is_none() && heap.index.classes.lacks_parent(class) {
+        fail .NoParent(heap.index.classes.id(class))
+    }
+    parent
+}
+
+/// Whether the class or one of its parents has the name.
+pub fn Heap.is_a(heap: Heap, class: u32, name: Name) -> bool fails { HeapError } {
+    let next: Option<u32> = .Some(class)
+    while next is .Some(current) {
+        if heap.has_name(current, name)? {
+            return true
+        }
+        next = heap.parent(current)?
+    }
+    false
+}
+
+/// Whether the class of the instance or one of its parents has the name.
+pub fn Heap.is_instance_of(heap: Heap, object: u32, name: Name) -> bool fails { HeapError } {
+    heap.is_a(heap.class_of(object)?, name)?
+}
