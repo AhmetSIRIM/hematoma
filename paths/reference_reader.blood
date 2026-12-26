@@ -250,13 +250,14 @@ priv fn is_wrapper_array(class_name: str) -> bool {
 priv fn ReferenceReader.read_locals<E>(mut reader: ReferenceReader, mut heap: heap.Heap, object: u32, thread: u32, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
     let class = heap.class_of(object)?
     let matcher = hprof.NONE
-    if heap.get(object, reader.thread_name)? is .Some(value) && heap.string(value)? is .Some(name) {
-        for local in reader.matchers.java_locals {
-            if local.0 == name {
-                if local.1 == hprof.NONE {
+    if heap.get(object, reader.thread_name)? is .Some(value) && heap.text(value)? is .Some(name) {
+        for (thread_name, known) in reader.matchers.java_locals {
+            // Many threads can share a long name, so it is read only when the length fits.
+            if heap.is_text(name, thread_name)? {
+                if known == hprof.NONE {
                     return
                 }
-                matcher = local.1
+                matcher = known
             }
         }
     }
