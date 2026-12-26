@@ -1,0 +1,14 @@
+namespace hematoma
+
+const USAGE: str = "usage: hematoma <command> <file.hprof>"
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(USAGE)
+    2
+}
+
+test "a call without a command fails" {
+    provide { std.sys.Host } {
+        assert main() == 2
+    }
+}

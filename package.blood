@@ -1,0 +1,5 @@
+Package {
+    name: "hematoma"
+    version: "0.1.0"
+    entry: "hematoma.main"
+}

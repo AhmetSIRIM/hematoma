@@ -1,0 +1,9 @@
+# Blood build output
+.blood/
+/hematoma
+
+# Heap dumps can hold private data and are large. Tests download theirs.
+*.hprof
+
+.DS_Store
+CLAUDE.local.md
