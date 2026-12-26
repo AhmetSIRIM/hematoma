@@ -29,16 +29,21 @@ pub fn DominatorTree.retained_sizes(tree: DominatorTree, mut heap: heap.Heap, ob
     let owners = tree.nearest_above(wanted)
     let sizes = ObjectSizes.new(mut heap)?
     // The characters of strings in the upper half, with the owner of the string. They are read
-    // later in the order of the file.
+    // later in the order of the file, and once for all strings that share them.
     let characters: Vec<u64> = []
     for i in 0..heap.index.objects.len() {
         let object = i.to_u32()
         let owner = owners[tree.number_of(object).to_u64()].to_u64()
         if owner != 0 {
-            bytes[owner] = bytes[owner].wrapping_add(sizes.shallow(mut heap, object)?)
+            let size = sizes.of(mut heap, object)?
+            bytes[owner] = bytes[owner].wrapping_add(size.own)
             counts[owner] += 1
-            if sizes.characters_of(mut heap, object)? is .Some(array) {
-                characters.push((array.to_u64() << 32) | owner)
+            if size.inner is .Some(inner) {
+                if heap.index.objects.kind(object) is .Instance {
+                    characters.push((inner.to_u64() << 32) | owner)
+                } else {
+                    bytes[owner] = bytes[owner].wrapping_add(size.count.wrapping_mul(sizes.whole(mut heap, inner)?))
+                }
             }
         }
         if sizes.native(mut heap, object)? is .Some(native) {
@@ -47,9 +52,16 @@ pub fn DominatorTree.retained_sizes(tree: DominatorTree, mut heap: heap.Heap, ob
         }
     }
     characters.sort_u64()
+    let last = hprof.NONE
+    let last_bytes: u32 = 0
     for key in characters {
+        let array = (key >> 32).to_u32()
+        if array != last {
+            last = array
+            last_bytes = sizes.whole(mut heap, array)?
+        }
         let owner = key & 0xffff_ffff
-        bytes[owner] = bytes[owner].wrapping_add(own_bytes(mut heap, (key >> 32).to_u32())?)
+        bytes[owner] = bytes[owner].wrapping_add(last_bytes)
     }
 
     // A dominator has a smaller number than what is below it, so its sum is complete in time.

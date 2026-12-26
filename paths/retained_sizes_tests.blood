@@ -66,10 +66,10 @@ test "a class is as large as its record" {
 }
 
 /// A cleaner that frees `size` bytes when `referent` is gone.
-fn native_memory(mut sample: heap.SampleHeap, referent: u64, size: u64) {
+fn native_memory(mut sample: heap.SampleHeap, cleaner: str, referent: u64, size: u64) {
     let registry = sample.instance("libcore.util.NativeAllocationRegistry", [("size", size)])
     let thunk = sample.instance(r"libcore.util.NativeAllocationRegistry$CleanerThunk", [(r"this$0", registry)])
-    let _ = sample.instance("sun.misc.Cleaner", [("referent", referent), ("thunk", thunk)])
+    let _ = sample.instance(cleaner, [("referent", referent), ("thunk", thunk)])
 }
 
 test "native memory counts for the object that owns it" {
@@ -80,11 +80,61 @@ test "native memory counts for the object that owns it" {
     let _ = sample.class("libcore.util.NativeAllocationRegistry", OBJECT, [("size", LONG)])
     let bitmap = item(mut sample)
     let huge = item(mut sample)
-    native_memory(mut sample, bitmap, 100)
-    native_memory(mut sample, bitmap, 1000)
-    native_memory(mut sample, huge, 0xffff_ffff)
-    native_memory(mut sample, 0x77770, 5)
+    native_memory(mut sample, "sun.misc.Cleaner", bitmap, 100)
+    native_memory(mut sample, "sun.misc.Cleaner", bitmap, 1000)
+    native_memory(mut sample, "sun.misc.Cleaner", huge, 0xffff_ffff)
+    native_memory(mut sample, "sun.misc.Cleaner", 0x77770, 5)
     let top = sample.instance("p.Pair", [("a", bitmap), ("b", huge)])
     hold(mut sample, top)
     assert sizes_of(sample, [top, bitmap, huge])? == [(3 * INSTANCE + 1099, 3), (INSTANCE + 1100, 1), (INSTANCE - 1, 1)]
+}
+
+test "strings and arrays of wrapped values count with all that is inside" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.Integer[]", OBJECT, [])
+    let text = sample.string("hello")
+    let of_text = sample.instance("java.lang.String", [("value", text)])
+    let texts = sample.object_array("java.lang.Integer[]", [0, text, text])
+    let of_texts = sample.instance("java.lang.String", [("value", texts)])
+    let nested = sample.object_array("java.lang.Integer[]", [texts, texts, texts])
+    let wide = sample.object_array("java.lang.Integer[]", [sample.class_id("p.Item"), 0])
+    let ids: Vec<u64> = [text, of_text, texts, of_texts, nested, wide]
+    hold(mut sample, sample.object_array(ARRAY, ids))
+    let class_bytes = 28 + 8 + 9 + 2 + 2
+    let text_bytes = INSTANCE + 10
+    let texts_bytes = 12 + 2 * text_bytes
+    assert sizes_of(sample, ids)? == [
+        (text_bytes, 1), (INSTANCE + text_bytes, 1), (texts_bytes, 1)
+        (INSTANCE + texts_bytes, 1), (12 + 3 * texts_bytes, 1), (8 + class_bytes, 1)
+    ]
+}
+
+test "a string that is its own characters has no size" {
+    let sample = phone_sample(4)
+    let id = sample.next_id()
+    let other = sample.instance("java.lang.String", [("value", id)])
+    sample.instance_with_id(id, "java.lang.String", [("value", other)])
+    hold(mut sample, id)
+    let why = try { "${sizes_of(sample, [id])?.len()} sizes" } catch {
+        heap.HeapError.TooTangled => "no end"
+        _ => ?
+    }
+    assert why == "no end"
+}
+
+test "native memory needs a cleaner that refers to the object" {
+    for (cleaner, referent_type) in [("sun.misc.Cleaner", INT), ("p.Other", REFERENCE)] {
+        let sample = phone_sample(4)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", referent_type)])
+        let _ = sample.class(cleaner, "java.lang.ref.Reference", [("thunk", REFERENCE)])
+        let _ = sample.class(r"libcore.util.NativeAllocationRegistry$CleanerThunk", OBJECT, [(r"this$0", REFERENCE)])
+        let _ = sample.class("libcore.util.NativeAllocationRegistry", OBJECT, [("size", LONG)])
+        let bitmap = item(mut sample)
+        native_memory(mut sample, cleaner, bitmap, 100)
+        // Its class is missing, just like the class of cleaners.
+        lose_class(mut sample, "p.Gone")
+        let _ = raw_instance(mut sample, "p.Gone", [])
+        hold(mut sample, bitmap)
+        assert sizes_of(sample, [bitmap])? == [(INSTANCE, 1)]
+    }
 }

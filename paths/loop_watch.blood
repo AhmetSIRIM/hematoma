@@ -1,0 +1,28 @@
+namespace paths
+
+/// Notices when a chain of objects comes back to where it was. Shark would follow it forever.
+@derive(Copy)
+pub struct LoopWatch {
+    /// An object of the chain. It moves on after 1, 2, 4 and so on steps, so at some point it is
+    /// inside the loop and few enough steps behind.
+    mark: u32
+    steps_left: u64
+    distance: u64
+}
+
+pub fn LoopWatch.from(first: u32) -> LoopWatch {
+    LoopWatch { mark: first, steps_left: 1, distance: 1 }
+}
+
+pub fn LoopWatch.is_back(mut watch: LoopWatch, object: u32) -> bool {
+    if object == watch.mark {
+        return true
+    }
+    watch.steps_left -= 1
+    if watch.steps_left == 0 {
+        watch.distance *= 2
+        watch.steps_left = watch.distance
+        watch.mark = object
+    }
+    false
+}
