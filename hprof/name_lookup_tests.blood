@@ -1,0 +1,130 @@
+namespace hprof
+
+/// The id of the class that Shark finds by a name, step by step. The texts and the loads of
+/// classes are pairs in the order of the file.
+fn class_in_shark(texts: Vec<(u64, str)>, loads: Vec<(u64, u64)>, dumped: Vec<u64>, system: Vec<u64>, name: str) -> Option<u64> {
+    let text_order = plain_shark_order([text.0 for text in texts], true, 4)
+    let wanted: Option<u64> = .None
+    for id in text_order {
+        for text in texts {
+            if wanted.is_none() && text.0 == id && text.1 == name {
+                wanted = .Some(id)
+            }
+        }
+    }
+    let .Some(text_id) = wanted else { return .None }
+    let found: Option<u64> = .None
+    for id in plain_shark_order([load.0 for load in loads], true, dumped.len()) {
+        // When a class is loaded again, the last name counts.
+        let is_named = false
+        for load in loads {
+            if load.0 == id {
+                is_named = load.1 == text_id
+            }
+        }
+        if is_named && dumped.contains(id) {
+            if system.contains(id) {
+                return .Some(id)
+            }
+            found = .Some(id)
+        }
+    }
+    found
+}
+
+test "a name finds the class that Shark finds" {
+    let rng = std.rand.seeded(8)
+    let names = ["a", "b", "c", "d"]
+    for _ in 0..300u64 {
+        let dump = SampleDump.new(4)
+        let texts: Vec<(u64, str)> = []
+        for i in 0..1 + rng.below(9) {
+            // Ids are not repeated here, but several texts have the same bytes.
+            let id = 1 + i * 0x1fff_ffff
+            let name = names[rng.below(4)]
+            dump.text(id, name)
+            texts.push((id, name.clone()))
+        }
+        let loads: Vec<(u64, u64)> = []
+        for _ in 0..rng.below(24) {
+            let load = (1 + rng.below(14) * 0x1234_5678, texts[rng.below(texts.len())].0)
+            dump.class_name(load.0, load.1)
+            loads.push(load)
+        }
+        dump.open_segment(0x1c)
+        let dumped: Vec<u64> = []
+        let system: Vec<u64> = []
+        for i in 0..14u64 {
+            let id = 1 + i * 0x1234_5678
+            if rng.below(4) != 0 {
+                dump.plain_class(id, 0)
+                dumped.push(id)
+            }
+            if rng.below(4) == 0 {
+                dump.root(0x05, id, 0)
+                system.push(id)
+            }
+        }
+        dump.close_segment()
+        let expected = [class_in_shark(texts, loads, dumped, system, name) for name in names]
+        provide { std.sys.MemFs } {
+            std.sys.Fs.write("sample.hprof", dump.bytes.view_of().to_vec())?
+            let file = HeapFile.open("sample.hprof")?
+            defer HeapFile.close(move file)
+            let index = HeapIndex.read(mut file)?
+            for i in 0..names.len() {
+                let found: Option<u64> = .None
+                if index.texts.find_bytes(mut file, names[i])? is .Some(text) {
+                    if index.classes.find_named(text) is .Some(class) {
+                        found = .Some(index.classes.id(class))
+                    }
+                }
+                assert found == expected[i]
+            }
+        }
+    }
+}
+
+test "texts with the same bytes count as one" {
+    let dump = SampleDump.new(8)
+    dump.text(5, "same")
+    dump.text(6, "other")
+    dump.text(7, "same")
+    dump.text(8, "same")
+    dump.text(9, "")
+    dump.text(10, "")
+    let long = "a long text"
+    while long.len() < 3000 {
+        long = "$long$long"
+    }
+    dump.text(11, long)
+    dump.text(12, "${long}y")
+    dump.text(13, "${long}z")
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("sample.hprof", dump.bytes.view_of().to_vec())?
+        let file = HeapFile.open("sample.hprof")?
+        defer HeapFile.close(move file)
+        let texts = HeapIndex.read(mut file)?.texts
+        assert texts.find(5).is_some()
+        assert texts.find(5) == texts.find(7) && texts.find(7) == texts.find(8)
+        assert texts.find(5) != texts.find(6)
+        assert texts.find(9) == texts.find(10)
+        assert texts.find(12) != texts.find(13)
+        assert texts.find_bytes(mut file, "same")? == texts.find(5)
+        assert texts.find_bytes(mut file, "")? == texts.find(9)
+        assert texts.find_bytes(mut file, "${long}z")? == texts.find(13)
+        assert texts.find_bytes(mut file, "sam")?.is_none()
+    }
+}
+
+test "a class tells whether its parent is missing" {
+    let dump = SampleDump.new(4)
+    dump.open_segment(0x1c)
+    dump.plain_class(1, 0)
+    dump.plain_class(2, 1)
+    dump.plain_class(3, 99)
+    dump.close_segment()
+    let classes = index_of(dump.bytes)?.classes
+    assert [classes.lacks_parent(class) for class in 0..3u32] == [false, false, true]
+    assert classes.parent(2).is_none()
+}

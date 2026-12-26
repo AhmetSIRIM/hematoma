@@ -13,6 +13,7 @@ pub enum DumpError {
     UnknownTag { tag: u8, at: u64 }
     UnknownType { code: u8, at: u64 }
     ClassLoop { id: u64 }
+    ClassTooDeep { id: u64 }
 }
 
 impl std.Show for DumpError {
@@ -28,6 +29,7 @@ impl std.Show for DumpError {
             .UnknownTag { tag, at } => "damaged: unknown kind of record $tag at byte $at"
             .UnknownType { code, at } => "damaged: unknown type of value $code at byte $at"
             .ClassLoop(id) => "damaged: the parents of class $id lead back to it"
+            .ClassTooDeep(id) => "damaged: class $id has too many parents"
         })
     }
 }

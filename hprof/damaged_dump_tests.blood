@@ -161,6 +161,17 @@ test "a long line of parents is no loop" {
     assert index.classes.parent(0).is_none()
 }
 
+test "a class with too many parents is refused" {
+    for count in [MAX_CLASS_DEPTH.to_u64(), MAX_CLASS_DEPTH.to_u64() + 1] {
+        let line = segment_dump(4) { mut dump =>
+            for id in 1..=count {
+                dump.plain_class(id, id - 1)
+            }
+        }
+        assert refusal_of(line.bytes)?.contains("too many parents") == (count > MAX_CLASS_DEPTH.to_u64())
+    }
+}
+
 test "random dumps full of extreme ids never trap" {
     let rng = std.rand.seeded(77)
     for id_size in [4u64, 8] {
