@@ -40,7 +40,7 @@ priv fn Analysis.write_json_to(analysis: Analysis, mut json: JsonOutput, file_na
     json.close_list()?
     json.key("metadata")?
     json.open_object()?
-    for entry in analysis.metadata {
+    for entry in analysis.metadata.entries() {
         json.text_field(entry.key, entry.value)?
     }
     json.close_object()?

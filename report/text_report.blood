@@ -56,7 +56,7 @@ priv fn Analysis.write_text_to(analysis: Analysis, mut output: ReportOutput, fil
 
     output.write_in(.Title, "METADATA")?
     output.write("\n\nPlease include this in bug reports and Stack Overflow questions.\n\n")?
-    for entry in analysis.metadata {
+    for entry in analysis.metadata.entries() {
         output.write("${entry.key}: ")?
         output.write(printable(entry.value))?
         output.write("\n")?

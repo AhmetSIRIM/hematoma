@@ -8,12 +8,12 @@ const ALLOCATION_REGISTRY: str = "libcore.util.NativeAllocationRegistry"
 
 /// The bitmaps in the heap. Like in Shark, all sums wrap around at 32 bits.
 @derive(Copy, Eq)
-priv struct BitmapTotals {
-    count: i32
-    bytes: i32
+pub struct BitmapTotals {
+    pub count: i32
+    pub bytes: i32
     /// Of bitmaps with at least a tenth more pixels than the largest display.
-    large_count: i32
-    large_bytes: i32
+    pub large_count: i32
+    pub large_bytes: i32
 }
 
 /// `None` when the heap dump has no class for bitmaps.

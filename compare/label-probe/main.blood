@@ -42,8 +42,8 @@ priv fn print_findings(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { he
         }
     }
     match try inspect.read_metadata(mut dump, references) {
-        .Ok(entries) => {
-            for entry in entries {
+        .Ok(metadata) => {
+            for entry in metadata.entries() {
                 std.sys.Stdio.write_out("${entry.key}: ${entry.value}\n")?
             }
         }

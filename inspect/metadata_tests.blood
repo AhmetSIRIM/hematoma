@@ -28,7 +28,7 @@ fn metadata_in_file() -> Vec<str> needs { std.sys.Fs } fails { heap.HeapError } 
     let dump = heap.Heap.open("a.hprof")?
     defer heap.Heap.close(move dump)
     let references = leaks.read_keyed_references(mut dump)?
-    ["${entry.key}: ${entry.value}" for entry in read_metadata(mut dump, references)?]
+    ["${entry.key}: ${entry.value}" for entry in read_metadata(mut dump, references)?.entries()]
 }
 
 /// Why there is no metadata, or an empty text when there is.

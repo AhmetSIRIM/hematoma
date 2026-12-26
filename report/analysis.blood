@@ -6,7 +6,7 @@ pub struct Analysis {
     application_leaks: Vec<Leak>
     library_leaks: Vec<Leak>
     unreachable: Vec<ObjectNotes>
-    metadata: Vec<inspect.MetadataEntry>
+    metadata: inspect.HeapMetadata
     steps: Vec<TraceStep>
     statuses: PathStatuses
     /// For each step that has one.
@@ -53,7 +53,7 @@ pub fn Analysis.of(mut dump: heap.Heap) -> Analysis needs { std.sys.Fs, std.sys.
 }
 
 /// Shark reads the metadata first, so its failures come before all others.
-priv fn find_leaks(mut dump: heap.Heap) -> (Vec<inspect.MetadataEntry>, Vec<leaks.KeyedReference>, paths.LeakPaths) needs { std.sys.Fs } fails { heap.HeapError } {
+priv fn find_leaks(mut dump: heap.Heap) -> (inspect.HeapMetadata, Vec<leaks.KeyedReference>, paths.LeakPaths) needs { std.sys.Fs } fails { heap.HeapError } {
     let references = leaks.read_keyed_references(mut dump)?
     let metadata = inspect.read_metadata(mut dump, references)?
     let leaking = leaks.find_leaking_objects(mut dump, references)?
