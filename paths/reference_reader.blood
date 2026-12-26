@@ -16,8 +16,7 @@ pub struct ReferenceReader {
     thread_name: heap.FieldKey
     /// The names of static fields that Shark skips.
     skipped_statics: Vec<u32>
-    /// For each class of arrays, whether Shark skips the elements. `None` when not known yet.
-    skips_elements: Vec<Option<bool>>
+    wrapper_arrays: WrapperArrays
     list: ReferenceList
     /// The first new activity of the last thread of an app that was read.
     new_activities: Option<u32>
@@ -58,7 +57,7 @@ pub fn ReferenceReader.new(mut heap: heap.Heap, matchers: [ReferenceMatcher], bu
         is_thread: thread_classes(mut heap, parents_first)?
         thread_name: heap.key("java.lang.Thread", "name")?
         skipped_statics: move skipped_statics
-        skips_elements: Vec.filled(heap.index.classes.len(), Option<bool>.None)
+        wrapper_arrays: WrapperArrays.new(heap)
         list
         new_activities: .None
         read_records: []
@@ -211,7 +210,7 @@ priv fn ReferenceReader.read_fields<E>(mut reader: ReferenceReader, mut heap: he
 /// heap dump are left out, and the others are numbered without them.
 priv fn ReferenceReader.read_elements<E>(mut reader: ReferenceReader, mut heap: heap.Heap, array: u32, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
     let class = heap.class_of(array)?
-    if reader.skips_elements_of(mut heap, class)? {
+    if reader.wrapper_arrays.include(mut heap, class)? {
         return
     }
     let count: u64 = 0
@@ -222,26 +221,6 @@ priv fn ReferenceReader.read_elements<E>(mut reader: ReferenceReader, mut heap: 
             count += 1
         }
     }
-}
-
-/// Whether the arrays of this class hold wrapped values, such as `Integer[]`.
-@inline
-pub fn ReferenceReader.skips_elements_of(mut reader: ReferenceReader, mut heap: heap.Heap, class: u32) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
-    if reader.skips_elements[class.to_u64()] is .Some(known) {
-        return known
-    }
-    let answer = is_wrapper_array(heap.class_name(class)?)
-    reader.skips_elements[class.to_u64()] = .Some(answer)
-    answer
-}
-
-priv fn is_wrapper_array(class_name: str) -> bool {
-    for wrapper in WRAPPER_CLASSES {
-        if class_name.len() == wrapper.len() + 2 && class_name.starts_with(wrapper) && class_name.ends_with("[]") {
-            return true
-        }
-    }
-    false
 }
 
 /// Follows the objects on the stack of a running thread.

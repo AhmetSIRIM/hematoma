@@ -4,8 +4,7 @@ namespace paths
 pub struct ObjectSizes {
     string_class: Vec<u32>
     string_value: heap.FieldKey
-    /// For each class of arrays, whether its elements are wrapped values. `None` when not known yet.
-    holds_wrappers: Vec<Option<bool>>
+    wrapper_arrays: WrapperArrays
     cleaners: CleanerFields
 }
 
@@ -36,7 +35,7 @@ pub fn ObjectSizes.new(mut heap: heap.Heap) -> ObjectSizes needs { std.sys.Fs } 
     ObjectSizes {
         string_class: names_of_class(mut heap, "java.lang.String")?
         string_value: heap.key("java.lang.String", "value")?
-        holds_wrappers: Vec.filled(heap.index.classes.len(), Option<bool>.None)
+        wrapper_arrays: WrapperArrays.new(heap)
         cleaners: CleanerFields {
             cleaner_class: heap.class_named(heap.name(CLEANER)?)
             thunk: heap.key(CLEANER, "thunk")?
@@ -53,7 +52,7 @@ pub fn ObjectSizes.new(mut heap: heap.Heap) -> ObjectSizes needs { std.sys.Fs } 
 /// followed, so the elements count here.
 pub fn ObjectSizes.shallow(mut sizes: ObjectSizes, mut heap: heap.Heap, object: u32) -> u32 needs { std.sys.Fs } fails { heap.HeapError } {
     let bytes = own_bytes(mut heap, object)?
-    if heap.index.objects.kind(object) is .ObjectArray && sizes.has_wrappers(mut heap, heap.class_of(object)?)? {
+    if heap.index.objects.kind(object) is .ObjectArray && sizes.wrapper_arrays.include(mut heap, heap.class_of(object)?)? {
         return bytes.wrapping_add(wrapped_bytes(mut heap, object)?)
     }
     bytes
@@ -102,15 +101,6 @@ priv fn wrapped_bytes(mut heap: heap.Heap, array: u32) -> u32 needs { std.sys.Fs
         count += 1
     }
     if first is .Some(element) { count.wrapping_mul(own_bytes(mut heap, element)?) } else { 0 }
-}
-
-priv fn ObjectSizes.has_wrappers(mut sizes: ObjectSizes, mut heap: heap.Heap, class: u32) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
-    if sizes.holds_wrappers[class.to_u64()] is .Some(known) {
-        return known
-    }
-    let answer = is_wrapper_array(heap.class_name(class)?)
-    sizes.holds_wrappers[class.to_u64()] = .Some(answer)
-    answer
 }
 
 /// If the object frees the native memory of another one, that object and the size.

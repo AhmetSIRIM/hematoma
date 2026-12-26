@@ -76,7 +76,7 @@ pub fn PathSearch.run(mut heap: heap.Heap, mut reader: ReferenceReader, roots: [
             search.found.push(from)
         }
         if reader.is_plain(heap, object) && reader.is_readable(object) {
-            if heap.index.objects.kind(object) is .ObjectArray && reader.skips_elements_of(mut heap, heap.class_of(object)?)? {
+            if heap.index.objects.kind(object) is .ObjectArray && reader.wrapper_arrays.include(mut heap, heap.class_of(object)?)? {
                 continue
             }
             let is_instance = heap.index.objects.kind(object) is .Instance
