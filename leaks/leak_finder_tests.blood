@@ -99,6 +99,28 @@ test "wrappers in a loop or in a long chain come to an end" {
     }
 }
 
+test "many contexts at the end of a long chain of classes are judged in little time" {
+    let sample = android_sample(4)
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    sample.dump.text(800, "p.Link")
+    let parent = sample.class_id(WRAPPER)
+    for i in 0..9_000u64 {
+        sample.dump.class_name(0x100_000 + i, 800)
+    }
+    sample.dump.open_segment(0x1c)
+    for i in 0..9_000u64 {
+        sample.dump.plain_class(0x100_000 + i, if i == 0 { parent } else { 0x100_000 + i - 1 })
+    }
+    for i in 0..200_000u64 {
+        let base = if i % 2 == 0 { dead } else { 0 }
+        sample.dump.instance(0x200_000 + i, 0x100_000 + 8_999, [(base >> 24).to_u8(), (base >> 16).to_u8(), (base >> 8).to_u8(), base.to_u8()])
+    }
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)?.len() == 100_001
+    }
+}
+
 test "an activity of an old version does not tell that it is destroyed" {
     let sample = heap.SampleHeap.new(4)
     let _ = sample.class(WRAPPER, OBJECT, [("mBase", REFERENCE)])
