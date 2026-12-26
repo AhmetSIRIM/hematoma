@@ -1,0 +1,126 @@
+namespace probe
+
+const USAGE: str = "usage: probe [--visits] [--every N] <file.hprof>..."
+
+/// Prints the paths in each heap dump in the format of compare/PathOracle.java, which describes
+/// the options.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let with_visits = false
+    let every: u64 = 0
+    let files: Vec<str> = []
+    let expects_number = false
+    for arg in std.os.args() {
+        if expects_number {
+            every = std.num.parse_u64(arg) ?? 0
+            expects_number = false
+        } else if arg == "--visits" {
+            with_visits = true
+        } else if arg == "--every" {
+            expects_number = true
+        } else {
+            files.push(arg.clone())
+        }
+    }
+    if files.is_empty() {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    for file in files {
+        let text = try { path_text(file, with_visits, every)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("$file: $e")
+                "Failed\n"
+            }
+        }
+        try { std.sys.Stdio.write_out("Heap dump: ${std.path.file_name(file) ?? file}\n$text")? } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("cannot write: $kind")
+                return 1
+            }
+        }
+    }
+    0
+}
+
+priv fn path_text(path: str, with_visits: bool, every: u64) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let dump = heap.Heap.open(path)?
+    defer heap.Heap.close(move dump)
+    let leaking = if every > 0 { each_nth(dump.index.objects, every) } else { leaks.find_leaking_objects(mut dump)? }
+    let found = paths.find_leak_paths(mut dump, leaking, build_of(mut dump)?)?
+    let text = ""
+    if with_visits {
+        for number in 1..found.tree.objects.len() {
+            let below = found.tree.dominators[number]
+            let dominator = if below == 0 { 0i64 } else { dump.signed_id(found.tree.objects[below.to_u64()]) }
+            text.push("visit @${dump.signed_id(found.tree.objects[number])} below @$dominator\n")
+        }
+    }
+    let sizes = found.retained_sizes(mut dump, [step.object for step in found.steps])?
+    text.push("Paths: ${found.ends.len()}\n")
+    for end in found.ends {
+        for step in found.steps_of(end) {
+            text.push(step_text(mut dump, found, step.to_u64(), sizes[step.to_u64()])?)
+        }
+    }
+    text.push("Unreachable objects: ${found.unreachable.len()}\n")
+    for object in found.unreachable {
+        text.push("@${dump.signed_id(object)}\n")
+    }
+    text
+}
+
+/// Heap dumps that do not come from Android have none of its classes, so any version will do.
+priv fn build_of(mut dump: heap.Heap) -> paths.AndroidBuild needs { std.sys.Fs } fails { heap.HeapError } {
+    if dump.class_named(dump.name("android.os.Build")?).is_none() {
+        return paths.AndroidBuild { manufacturer: "", id: "", sdk: 0 }
+    }
+    paths.AndroidBuild.read(mut dump)?
+}
+
+/// Each n-th object, counted in the order of Shark: by kind and then by id.
+priv fn each_nth(objects: hprof.ObjectTable, every: u64) -> Vec<u32> {
+    let kinds: [hprof.ObjectKind; 4] = [.Class, .Instance, .ObjectArray, .PrimitiveArray]
+    let chosen: Vec<u32> = []
+    let place: u64 = 0
+    for kind in kinds {
+        for i in 0..objects.len() {
+            if objects.kind(i.to_u32()) == kind {
+                if place % every == 0 {
+                    chosen.push(i.to_u32())
+                }
+                place += 1
+            }
+        }
+    }
+    chosen
+}
+
+priv fn step_text(mut dump: heap.Heap, found: paths.LeakPaths, i: u64, size: paths.RetainedSize) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let text = ""
+    let known = Option<u32>.None
+    match found.steps[i].link {
+        .Root { root, library_leak } => {
+            text.push("Root ${root.kind.name()}")
+            known = library_leak
+        }
+        .Reference(reference) => {
+            let kind = match reference.kind {
+                .InstanceField => "INSTANCE_FIELD"
+                .StaticField => "STATIC_FIELD"
+                .Local => "LOCAL"
+                .ArrayEntry => "ARRAY_ENTRY"
+            }
+            text.push("  $kind ${dump.class_name(reference.class)?} ${reference.name}")
+            known = reference.library_leak
+        }
+    }
+    text.push(" to @${dump.signed_id(found.steps[i].object)}, ${size.bytes} bytes in ${size.count}")
+    if known is .Some(place) {
+        let matcher = found.matchers.get_view(place.to_u64())
+        if matcher is .Some(leak) && leak.effect is .LibraryLeak(description) {
+            text.push(", known as ${leak.pattern}: $description")
+        }
+    }
+    text.push("\n")
+    text
+}

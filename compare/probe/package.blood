@@ -1,0 +1,11 @@
+/// Prints what hematoma finds in heap dumps, for the comparison with Shark.
+Package {
+    name: "probe"
+    entry: "probe.main"
+    deps: [
+        Dep { name: "heap", caps: [.Fs] }
+        Dep { name: "hprof", caps: [.Fs] }
+        Dep { name: "leaks", caps: [.Fs] }
+        Dep { name: "paths", caps: [.Fs] }
+    ]
+}
