@@ -70,6 +70,26 @@ fn said_in_file(id: u64) -> Vec<str> needs { std.sys.Fs } fails { heap.HeapError
     defer heap.Heap.close(move dump)
     let references = leaks.read_keyed_references(mut dump)?
     let inspector = ObjectInspector.new(mut dump, move references)?
+    inspector.lines_about(mut dump, id)?
+}
+
+/// What one inspector says about these objects in turn. For an object that it fails for, the line is
+/// the reason.
+fn said_in_turn(sample: heap.SampleHeap, ids: [u64]) -> Vec<Vec<str>> fails { std.sys.IoError, heap.HeapError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let references = leaks.read_keyed_references(mut dump)?
+        let inspector = ObjectInspector.new(mut dump, move references)?
+        [match try inspector.lines_about(mut dump, id) {
+            .Ok(lines) => lines.clone()
+            .Err(why) => ["$why"]
+        } for id in ids]
+    }
+}
+
+fn ObjectInspector.lines_about(mut inspector: ObjectInspector, mut dump: heap.Heap, id: u64) -> Vec<str> needs { std.sys.Fs } fails { heap.HeapError } {
     let object = dump.index.objects.find(id) ?? hprof.NONE
     let findings = inspector.inspect(mut dump, object)?
     let lines = findings.labels.clone()

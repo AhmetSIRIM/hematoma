@@ -27,18 +27,9 @@ test "a package of an app lists its receivers by context" {
     let second = sample.instance(LOADED_APK, [("mReceivers", receivers)])
     let empty = array_map(mut sample, [0, inner])
     let without = sample.instance(LOADED_APK, [("mReceivers", empty)])
-    provide { std.sys.MemFs } {
-        sample.save("a.hprof")?
-        let dump = heap.Heap.open("a.hprof")?
-        defer heap.Heap.close(move dump)
-        let inspector = ObjectInspector.new(mut dump, [])?
-        // Packages can share a map.
-        for id in [first, second] {
-            let package = dump.index.objects.find(id) ?? hprof.NONE
-            assert inspector.inspect(mut dump, package)?.labels == ["Receivers", "..App@$app", "....Receiver@$receiver"]
-        }
-        assert said(sample, without)?.is_empty()
-    }
+    let lines: Vec<str> = ["Receivers", "..App@$app", "....Receiver@$receiver"]
+    // Packages can share a map.
+    assert said_in_turn(sample, [first, without, second])? == [lines.clone(), [], lines]
 }
 
 test "contexts and receivers that come again are listed once" {
@@ -69,4 +60,56 @@ test "a map may end after a receiver or an empty place, but not after a context"
         assert said(sample, good)? == ["Receivers", "..App@$app", "....Receiver@$receiver"]
     }
     assert failure(sample, bad)?.contains("an array of pairs")
+}
+
+test "each package lists its own receivers" {
+    let sample = receiver_sample()
+    let app = sample.instance("p.App", [])
+    let main = sample.instance("p.Main", [])
+    let a = sample.instance("p.Receiver", [])
+    let b = sample.instance("p.Receiver", [])
+    let of_app = array_map(mut sample, [a, 0])
+    let of_main = array_map(mut sample, [b, 0])
+    let maps: Vec<Vec<u64>> = [[app, of_app], [main, of_main], [app, of_main]]
+    let packages = [package_with(mut sample, entries) for entries in maps]
+    let expected: Vec<Vec<str>> = [
+        ["Receivers", "..App@$app", "....Receiver@$a"]
+        ["Receivers", "..Main@$main", "....Receiver@$b"]
+        ["Receivers", "..App@$app", "....Receiver@$b"]
+    ]
+
+    // These have more lines than the dump has objects, so what is known of maps is dropped on the way.
+    let many: Vec<u64> = []
+    for _ in 0..20 {
+        many.append_move([sample.instance("p.Receiver", []), 0])
+    }
+    let of_many = array_map(mut sample, many)
+    let ids = packages.clone()
+    for _ in 0..20 {
+        ids.push(package_with(mut sample, [app, of_many]))
+    }
+    ids.append_cloned(packages)
+    let answers = said_in_turn(sample, ids)?
+    assert answers.view_of()[..3].to_vec() == expected
+    assert answers.view_of()[23..].to_vec() == expected
+}
+
+fn package_with(mut sample: heap.SampleHeap, entries: Vec<u64>) -> u64 {
+    let receivers = array_map(mut sample, entries)
+    sample.instance(LOADED_APK, [("mReceivers", receivers)])
+}
+
+test "a context or a receiver without a name fails for every package with it" {
+    let sample = receiver_sample()
+    let nameless = odd_class(mut sample, NO_TEXT, sample.class_id("android.content.Context"), [])
+    let broken = odd_instance(mut sample, nameless, [])
+    let app = sample.instance("p.App", [])
+    let good = array_map(mut sample, [sample.instance("p.Receiver", []), 0])
+    let bad = array_map(mut sample, [sample.instance("p.Receiver", []), 0, broken, 0])
+    let maps: Vec<Vec<u64>> = [[app, bad], [app, good, app, bad], [broken, good]]
+    let packages = [package_with(mut sample, entries) for entries in maps]
+    packages.push(packages[0])
+    for lines in said_in_turn(sample, packages)? {
+        assert lines.len() == 1 && lines[0].contains("has no name")
+    }
 }
