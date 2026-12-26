@@ -39,7 +39,8 @@ fn leaking_ids(sample: heap.SampleHeap) -> Vec<u64> needs { std.sys.Fs } fails {
 fn saved_leaking_ids() -> Vec<u64> needs { std.sys.Fs } fails { heap.HeapError } {
     let dump = heap.Heap.open("a.hprof")?
     defer heap.Heap.close(move dump)
-    let objects = find_leaking_objects(mut dump)?
+    let references = read_keyed_references(mut dump)?
+    let objects = find_leaking_objects(mut dump, references)?
     [dump.id(object) for object in objects]
 }
 

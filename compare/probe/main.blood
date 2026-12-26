@@ -98,7 +98,7 @@ priv fn print_file(file: str, with_visits: bool, every: u64, any_build: bool) ne
 }
 
 priv fn find_paths(mut dump: heap.Heap, every: u64, any_build: bool) -> FoundPaths needs { std.sys.Fs } fails { heap.HeapError } {
-    let leaking = if every > 0 { each_nth(dump.index.objects, every) } else { leaks.find_leaking_objects(mut dump)? }
+    let leaking = if every > 0 { each_nth(dump.index.objects, every) } else { leaks.find_leaking_objects(mut dump, leaks.read_keyed_references(mut dump)?)? }
     let paths = paths.find_leak_paths(mut dump, leaking, build_of(mut dump, any_build)?)?
     let sizes = paths.retained_sizes(mut dump, [step.object for step in paths.steps])?
     let found = FoundPaths { paths, sizes, texts: [] }
