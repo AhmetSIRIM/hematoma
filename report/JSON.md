@@ -7,7 +7,8 @@ One object on one line, in ASCII. All fields below are always there; one that ha
 |---|---|
 | `formatVersion` | the number 1 |
 | `heapDumpFile` | the name of the file, without its folder |
-| `leaks` | first the leaks of the app, then the known ones of libraries, in the order of Shark |
+| `applicationLeaks` | the leaks of the app, in the order of Shark |
+| `libraryLeaks` | known leaks of Android and libraries, which the app can rarely fix |
 | `unreachableObjects` | leaking objects without a path from a GC root |
 | `metadata` | facts about the device, the app and the heap, see below |
 
@@ -18,10 +19,9 @@ A leak is a group of traces with the same cause:
 
 | Field | Value |
 |---|---|
-| `kind` | `application` or `library` |
 | `signature` | the SHA-1 with which Shark names the cause, the same in every heap dump |
 | `shortDescription` | the first suspect reference, or the class of the leaking object, or the pattern |
-| `pattern`, `description` | what is known about a library leak, or `null` for one of the app |
+| `pattern`, `description` | only in `libraryLeaks`: how the leak was recognized, and what is known about it |
 | `retainedBytes`, `retainedObjectCount` | the sums over all traces |
 | `traces` | all of them; the text report shows only the first |
 

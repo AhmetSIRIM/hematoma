@@ -2,8 +2,8 @@ namespace report
 
 /// The JSON of the app with one leak, with a line break before each object to make it readable.
 const FULL_JSON: str = """
-{"formatVersion":1,"heapDumpFile":"a.hprof","leaks":[
-{"kind":"application","signature":"SIGNATURE","shortDescription":"App.next","pattern":null,"description":null,"retainedBytes":8,"retainedObjectCount":1,"traces":[
+{"formatVersion":1,"heapDumpFile":"a.hprof","applicationLeaks":[
+{"signature":"SIGNATURE","shortDescription":"App.next","retainedBytes":8,"retainedObjectCount":1,"traces":[
 {"gcRoot":
 {"kind":"StickyClass","description":"System class"},"retainedBytes":8,"retainedObjectCount":1,"steps":[
 {"objectId":"ID","className":"p.Holder","type":"class","status":"notLeaking","statusReason":"App\\u2193 is not leaking and a class is never leaking","retainedBytes":null,"retainedObjectCount":null,"labels":[],"reference":
@@ -12,7 +12,7 @@ const FULL_JSON: str = """
 {"kind":"instanceField","ownerClass":"p.App","name":"next","isSuspect":true}},
 {"objectId":"ID","className":"java.lang.Object[]","type":"array","status":"unknown","statusReason":null,"retainedBytes":16,"retainedObjectCount":2,"labels":[],"reference":
 {"kind":"arrayEntry","ownerClass":"java.lang.Object[]","name":"0","isSuspect":true}},
-{"objectId":"ID","className":"p.Main","type":"instance","status":"leaking","statusReason":"ObjectWatcher was watching this and Activity#mDestroyed is true","retainedBytes":8,"retainedObjectCount":1,"labels":["key = the key","watchDurationMillis = 50","retainedDurationMillis = 49"],"reference":null}]}]}],"unreachableObjects":[
+{"objectId":"ID","className":"p.Main","type":"instance","status":"leaking","statusReason":"ObjectWatcher was watching this and Activity#mDestroyed is true","retainedBytes":8,"retainedObjectCount":1,"labels":["key = the key","watchDurationMillis = 50","retainedDurationMillis = 49"],"reference":null}]}]}],"libraryLeaks":[],"unreachableObjects":[
 {"objectId":"ID","className":"p.Main","type":"instance","status":"leaking","statusReason":"Activity#mDestroyed is true","labels":[]}],"metadata":
 {"sdkInt":30,"manufacturer":"samsung","leakCanaryVersion":null,"processName":null,"classCount":17,"instanceCount":8,"primitiveArrayCount":4,"objectArrayCount":1,"threadCount":0,"heapTotalBytes":1056,"bitmapCount":null,"bitmapTotalBytes":null,"largeBitmapCount":null,"largeBitmapTotalBytes":null,"databases":[],"retainedYetClearedCount":0}}
 """
@@ -62,7 +62,7 @@ test "a library leak has its pattern, and what a local variable holds has no nam
     let text = json_of(sample)?
     let pattern = "instance field android.permission.PermissionControllerManager#mContext"
     assert text.contains(r#"{"kind":"local","ownerClass":"java.lang.Thread","name":null,"isSuspect":true}"#)
-    assert text.contains("{\"kind\":\"library\",\"signature\":\"${sha1(pattern)}\",\"shortDescription\":\"$pattern\",\"pattern\":\"$pattern\",\"description\":\"On some devices ")
+    assert text.contains("],\"libraryLeaks\":[{\"signature\":\"${sha1(pattern)}\",\"shortDescription\":\"$pattern\",\"pattern\":\"$pattern\",\"description\":\"On some devices ")
     assert text.contains("\"labels\":[\"Library leak match: $pattern\"]")
 }
 

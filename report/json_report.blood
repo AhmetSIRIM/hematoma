@@ -20,15 +20,10 @@ priv fn Analysis.write_json_to(analysis: Analysis, mut json: JsonOutput, file_na
     json.open_object()?
     json.number_field("formatVersion", JSON_FORMAT_VERSION)?
     json.text_field("heapDumpFile", file_name)?
-    json.key("leaks")?
-    json.open_list()?
-    for leak in analysis.application_leaks {
-        analysis.write_json_leak(mut json, leak)?
-    }
-    for leak in analysis.library_leaks {
-        analysis.write_json_leak(mut json, leak)?
-    }
-    json.close_list()?
+    json.key("applicationLeaks")?
+    analysis.write_json_leaks(mut json, analysis.application_leaks)?
+    json.key("libraryLeaks")?
+    analysis.write_json_leaks(mut json, analysis.library_leaks)?
     json.key("unreachableObjects")?
     json.open_list()?
     for notes in analysis.unreachable {
@@ -43,17 +38,21 @@ priv fn Analysis.write_json_to(analysis: Analysis, mut json: JsonOutput, file_na
     json.close_object()?
 }
 
+priv fn Analysis.write_json_leaks(analysis: Analysis, mut json: JsonOutput, leaks: [Leak]) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    json.open_list()?
+    for leak in leaks {
+        analysis.write_json_leak(mut json, leak)?
+    }
+    json.close_list()?
+}
+
 priv fn Analysis.write_json_leak(analysis: Analysis, mut json: JsonOutput, leak: Leak) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
     json.open_object()?
-    json.text_field("kind", if leak.matcher.is_some() { "library" } else { "application" })?
     json.text_field("signature", leak.signature)?
     json.text_field("shortDescription", analysis.short_description(leak))?
     if leak.matcher is .Some(place) {
         json.text_field("pattern", "${analysis.matchers[place.to_u64()].pattern}")?
         json.text_field("description", analysis.leak_description(place))?
-    } else {
-        json.null_field("pattern")?
-        json.null_field("description")?
     }
     write_json_size(mut json, leak.retained_bytes, leak.object_count)?
     json.key("traces")?
