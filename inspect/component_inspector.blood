@@ -139,8 +139,10 @@ pub fn ComponentInspector.add_wrapper(components: ComponentInspector, mut heap: 
         if heap.get(component, components.destroyed)?.is_none() {
             return
         }
+        // Before the name, which can be long and is only copied to be printed.
+        let is_destroyed = heap.need_bool(component, components.destroyed)?
         let name = names.of(mut heap, class)?
-        if heap.need_bool(component, components.destroyed)? {
+        if is_destroyed {
             findings.leaking("$name wraps an Activity with Activity.mDestroyed true")?
         } else {
             // No reason: the wrapper may have to go before the activity.
