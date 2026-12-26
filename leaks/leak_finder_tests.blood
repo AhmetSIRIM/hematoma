@@ -143,9 +143,10 @@ test "a decor context without a field for its window is followed like any wrappe
     let _ = sample.class("android.app.Activity", WRAPPER, [("mDestroyed", BOOLEAN)])
     let _ = sample.class(DECOR_CONTEXT, WRAPPER, [])
     let dead = sample.instance("android.app.Activity", [("mDestroyed", 1)])
-    let around = sample.instance(DECOR_CONTEXT, [("mBase", dead)])
+    let inner = sample.instance(WRAPPER, [("mBase", dead)])
+    let around = sample.instance(DECOR_CONTEXT, [("mBase", inner)])
     provide { std.sys.MemFs } {
-        assert leaking_ids(sample)? == [dead, around]
+        assert leaking_ids(sample)? == [dead, inner, around]
     }
 }
 
