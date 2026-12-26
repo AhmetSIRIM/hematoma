@@ -1,11 +1,39 @@
 namespace hematoma
 
-/// The number of leaking objects, and then the id and the class of each, one per line.
-pub fn leaking_text(mut heap: heap.Heap) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+/// Writes the number of leaking objects, and then the id and the class of each, one per line.
+pub fn write_leaking(mut heap: heap.Heap) needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
     let objects = leaks.find_leaking_objects(mut heap)?
-    let text = "Leaking objects: ${objects.len()}\n"
+    let name = ClassNameInUse { class: .None, text: "" }
+    // An object without a class name ends the command, and that must come before the first line.
+    let checked = Vec.filled(heap.index.classes.len(), false)
     for object in objects {
-        text.push("${heap.hex_id(object)} ${heap.class_name_of(object)?}\n")
+        if heap.index.objects.class(object) is .Some(class) && !checked[class.to_u64()] {
+            checked[class.to_u64()] = true
+            name.switch_to(mut heap, object)?
+        }
     }
-    text
+    // Names can be very long, so the answer is not collected in memory.
+    let out = std.io.StdoutWriter.new()
+    out.write_str("Leaking objects: ${objects.len()}\n")?
+    for object in objects {
+        name.switch_to(mut heap, object)?
+        out.write_str("${heap.hex_id(object)} ")?
+        out.write_str(name.text)?
+        out.write_str("\n")?
+    }
+    std.io.StdoutWriter.finish(move out)?
+}
+
+/// The class name of the last object. Objects of one class often follow each other.
+priv struct ClassNameInUse {
+    class: Option<u32>
+    text: str
+}
+
+priv fn ClassNameInUse.switch_to(mut name: ClassNameInUse, mut heap: heap.Heap, object: u32) needs { std.sys.Fs } fails { heap.HeapError } {
+    let class = heap.index.objects.class(object)
+    if class.is_none() || class != name.class {
+        name.text = heap.class_name_of(object)?
+        name.class = class
+    }
 }

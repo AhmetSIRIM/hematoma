@@ -43,6 +43,37 @@ test "leaking objects are listed with their ids and classes" {
     }
 }
 
+/// Refuses large writes. An answer that is collected in memory first comes in one of them.
+layer SmallWrites: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        0
+    }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        if bytes.len() > 200_000 {
+            fail std.sys.io_of(std.os.EFBIG, "<stdout>")
+        }
+    }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_text: str) {}
+    fn is_tty(_fd: i32) -> bool {
+        false
+    }
+}
+
+test "a long list is written in parts" {
+    let sample = heap.SampleHeap.new(4)
+    let name = "n".repeat(50_000)
+    let _ = sample.class("android.app.Fragment", "java.lang.Object", [("mFragmentManager", 2)])
+    let _ = sample.class(name, "android.app.Fragment", [])
+    for _ in 0..20 {
+        let _ = sample.instance(name, [])
+    }
+    provide { std.sys.MemFs, SmallWrites } {
+        sample.save("a.hprof")?
+        assert run(["leaking", "a.hprof"]) == 0
+    }
+}
+
 test "an object that cannot be judged gives one line and exit code 1" {
     let sample = heap.SampleHeap.new(4)
     let _ = sample.class("android.app.ContextImpl", "java.lang.Object", [("mOuterContext", 2)])
