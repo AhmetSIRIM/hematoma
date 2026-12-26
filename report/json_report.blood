@@ -6,19 +6,20 @@ const JSON_FORMAT_VERSION: i64 = 1
 /// The largest whole number that every reader of JSON keeps exact.
 const MAX_JSON_NUMBER: u64 = 9_007_199_254_740_991
 
-/// Writes the whole result with all traces as one line of JSON. `report/JSON.md` tells what each field
-/// means.
-pub fn Analysis.write_json(analysis: Analysis, file_name: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+/// Writes the whole result with all traces as one line of JSON. `version` is that of hematoma.
+/// `report/JSON.md` tells what each field means.
+pub fn Analysis.write_json(analysis: Analysis, file_name: str, version: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
     let measure = JsonOutput.new(ReportOutput.measuring())
-    analysis.write_json_to(mut measure, file_name)?
+    analysis.write_json_to(mut measure, file_name, version)?
     let json = JsonOutput.new(ReportOutput.new(false))
-    analysis.write_json_to(mut json, file_name)?
+    analysis.write_json_to(mut json, file_name, version)?
     JsonOutput.finish(move json)?
 }
 
-priv fn Analysis.write_json_to(analysis: Analysis, mut json: JsonOutput, file_name: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+priv fn Analysis.write_json_to(analysis: Analysis, mut json: JsonOutput, file_name: str, version: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
     json.open_object()?
     json.number_field("formatVersion", JSON_FORMAT_VERSION)?
+    json.text_field("hematomaVersion", version)?
     json.text_field("heapDumpFile", file_name)?
     json.key("applicationLeaks")?
     analysis.write_json_leaks(mut json, analysis.application_leaks)?

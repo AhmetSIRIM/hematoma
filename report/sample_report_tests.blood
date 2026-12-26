@@ -73,7 +73,7 @@ fn text_of(sample: heap.SampleHeap, is_coloured: bool) -> str fails { std.sys.Io
 fn json_of(sample: heap.SampleHeap) -> str fails { std.sys.IoError, heap.HeapError, ReportError, std.Malformed } {
     let analysis = analyzed(sample)?
     provide { std.sys.Stdio.Capture } {
-        analysis.write_json("a.hprof")?
+        analysis.write_json("a.hprof", "1.2.3")?
         std.sys.Stdio.Capture.stdout_text()?
     }
 }

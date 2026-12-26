@@ -14,7 +14,10 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random
         WrongUsage { message } => return failed("$message (see hematoma --help)")
     }
     match request {
-        .Help => try { write_help()? } catch {
+        .Help => try { write_text(HELP)? } catch {
+            std.sys.IoError { kind, .. } => not_written(kind)
+        }
+        .Version => try { write_text("hematoma $VERSION\n")? } catch {
             std.sys.IoError { kind, .. } => not_written(kind)
         }
         .Analyze { path, options } => try { analyze(path, options)? } catch {
@@ -28,8 +31,8 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random
     }
 }
 
-priv fn write_help() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(HELP)?
+priv fn write_text(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(text)?
     DONE
 }
 

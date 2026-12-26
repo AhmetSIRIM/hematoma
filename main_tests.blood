@@ -183,6 +183,17 @@ test "--help is an answer and not a failure" {
     }
 }
 
+test "--version tells the version in package.blood" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+        assert run(["--version"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "hematoma $VERSION\n"
+        assert run(["analyze", "a.hprof", "--version"]) == 0
+    }
+    provide { std.sys.Host } {
+        assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$VERSION\"")
+    }
+}
+
 test "a file name can look like an option" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
         std.sys.Fs.write("--json", hprof.full_dump(4).bytes.into_vec())?

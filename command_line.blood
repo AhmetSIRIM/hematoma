@@ -4,6 +4,7 @@ const HELP: str = """
 usage: hematoma analyze [options] FILE    print the leaks and what keeps them in memory
        hematoma leaking FILE              list the objects that should be gone
        hematoma summary FILE              count what is in the heap dump
+       hematoma --help | --version
 
 FILE is an Android heap dump (.hprof).
 
@@ -23,6 +24,7 @@ exit codes: 0 when the work is done, 1 for leaks with --fail-on-leaks,
 @derive(Eq)
 enum Request {
     Help
+    Version
     Analyze { path: str, options: AnalyzeOptions }
     Leaking { path: str }
     Summary { path: str }
@@ -55,6 +57,9 @@ pub fn read_request(args: [str]) -> Request fails { WrongUsage } {
         }
         if arg == "--help" || arg == "-h" {
             return .Help
+        }
+        if arg == "--version" {
+            return .Version
         }
         if !arg.starts_with("-") {
             words.push(arg)

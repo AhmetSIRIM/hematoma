@@ -1,0 +1,5 @@
+namespace hematoma
+
+/// The version of hematoma, for `--version` and for the JSON. `package.blood` has the same one, which
+/// a test checks.
+const VERSION: str = "0.1.0"

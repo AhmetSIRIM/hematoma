@@ -6,6 +6,7 @@ One object on one line, in ASCII. All fields below are always there; one that ha
 | Field | Value |
 |---|---|
 | `formatVersion` | the number 1 |
+| `hematomaVersion` | the version of the program that wrote it |
 | `heapDumpFile` | the name of the file, without its folder |
 | `applicationLeaks` | the leaks of the app, in the order of Shark |
 | `libraryLeaks` | known leaks of Android and libraries, which the app can rarely fix |

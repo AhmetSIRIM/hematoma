@@ -5,7 +5,7 @@ pub fn analyze(path: str, options: AnalyzeOptions) -> u8 needs { std.sys.Env, st
     let analysis = read_analysis(path)?
     let file_name = std.path.file_name_view(path) ?? path
     if options.is_json {
-        analysis.write_json(file_name)?
+        analysis.write_json(file_name, VERSION)?
     } else {
         analysis.write_text(file_name, is_coloured(options.color))?
     }

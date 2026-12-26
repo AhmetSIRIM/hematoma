@@ -29,7 +29,7 @@ test "the report is printed, and leaks are no failure unless they are asked to b
     let cases: Vec<(bool, Vec<str>, u8, str)> = [
         (true, [], 0, "\n1 APPLICATION LEAKS\n"), (true, ["--fail-on-leaks"], 1, "\n1 APPLICATION LEAKS\n"),
         (false, ["--fail-on-leaks"], 0, "\n1 UNREACHABLE OBJECTS\n"),
-        (true, ["--json"], 0, "{\"formatVersion\":1,"), (true, ["--json", "--fail-on-leaks"], 1, "{\"formatVersion\":1,"),
+        (true, ["--json"], 0, "{\"formatVersion\":1,\"hematomaVersion\":\"$VERSION\","), (true, ["--json", "--fail-on-leaks"], 1, "{\"formatVersion\":1,\"hematomaVersion\":\"$VERSION\","),
     ]
     for (is_held, options, code, part) in cases {
         let (got, text, error) = outcome(fragment_sample(is_held), options, false, none)?

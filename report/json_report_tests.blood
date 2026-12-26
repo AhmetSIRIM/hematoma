@@ -2,7 +2,7 @@ namespace report
 
 /// The JSON of the app with one leak, with a line break before each object to make it readable.
 const FULL_JSON: str = """
-{"formatVersion":1,"heapDumpFile":"a.hprof","applicationLeaks":[
+{"formatVersion":1,"hematomaVersion":"1.2.3","heapDumpFile":"a.hprof","applicationLeaks":[
 {"signature":"SIGNATURE","shortDescription":"App.next","retainedBytes":8,"retainedObjectCount":1,"traces":[
 {"gcRoot":
 {"kind":"stickyClass","description":"System class"},"retainedBytes":8,"retainedObjectCount":1,"steps":[
