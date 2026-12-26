@@ -48,7 +48,7 @@ pub fn JsonOutput.text(mut json: JsonOutput, text: str) needs { std.sys.Stdio } 
     json.output.write(json.buffer.view_of())?
 }
 
-pub fn JsonOutput.number(mut json: JsonOutput, number: u64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+pub fn JsonOutput.number(mut json: JsonOutput, number: i64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
     json.write_item("$number")?
 }
 
@@ -64,7 +64,7 @@ pub fn JsonOutput.text_field(mut json: JsonOutput, name: str, text: str) needs {
     json.text(text)?
 }
 
-pub fn JsonOutput.number_field(mut json: JsonOutput, name: str, number: u64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+pub fn JsonOutput.number_field(mut json: JsonOutput, name: str, number: i64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
     json.key(name)?
     json.number(number)?
 }

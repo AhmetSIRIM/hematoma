@@ -9,7 +9,7 @@ One object on one line, in ASCII. All fields below are always there; one that ha
 | `heapDumpFile` | the name of the file, without its folder |
 | `leaks` | first the leaks of the app, then the known ones of libraries, in the order of Shark |
 | `unreachableObjects` | leaking objects without a path from a GC root |
-| `metadata` | an object with the names and values of the text report, all of them strings |
+| `metadata` | facts about the device, the app and the heap, see below |
 
 `retainedBytes` is never negative and stops at 9007199254740991. The text report shows the numbers of Shark, which
 wrap around at 32 bits, so it can differ above 2 GB.
@@ -54,3 +54,20 @@ A reference:
 | `ownerClass` | the class with the field, or the class of the array, collection or thread |
 | `name` | the field, or the place or key; `null` for a local variable |
 | `isSuspect` | whether it can be the cause of the leak |
+
+The metadata has the numbers of the text report, where sums of bytes wrap around at 32 bits like in Shark:
+
+| Field | Value |
+|---|---|
+| `sdkInt`, `manufacturer` | from `android.os.Build` |
+| `leakCanaryVersion`, `processName` | `null` when the heap dump does not tell |
+| `classCount`, `instanceCount`, `primitiveArrayCount`, `objectArrayCount`, `threadCount` | numbers |
+| `heapTotalBytes` | the bytes of all objects |
+| `bitmapCount`, `bitmapTotalBytes`, `largeBitmapCount`, `largeBitmapTotalBytes` | `null` without a class for bitmaps |
+| `databases` | a list of objects with `name` and `isOpen` |
+| `retainedYetClearedCount` | references of LeakCanary whose object was retained and is gone in the meantime |
+
+## What can change
+
+`labels`, `statusReason` and the `description` of a root or library leak are texts for people. Their wording can change
+at any time, so a program should use the other fields.

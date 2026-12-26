@@ -1,0 +1,45 @@
+namespace report
+
+/// Writes the metadata with fixed names. What is not known is `null`.
+pub fn write_json_metadata(mut json: JsonOutput, metadata: inspect.HeapMetadata) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    json.open_object()?
+    json.number_field("sdkInt", metadata.sdk.to_i64())?
+    json.text_field("manufacturer", metadata.manufacturer)?
+    write_known_text(mut json, "leakCanaryVersion", metadata.leak_canary_version)?
+    write_known_text(mut json, "processName", metadata.process_name)?
+    json.number_field("classCount", metadata.class_count.to_i64())?
+    json.number_field("instanceCount", metadata.instance_count.to_i64())?
+    json.number_field("primitiveArrayCount", metadata.primitive_array_count.to_i64())?
+    json.number_field("objectArrayCount", metadata.object_array_count.to_i64())?
+    json.number_field("threadCount", metadata.thread_count.to_i64())?
+    json.number_field("heapTotalBytes", metadata.heap_bytes.to_i64())?
+    if metadata.bitmaps is .Some(bitmaps) {
+        json.number_field("bitmapCount", bitmaps.count.to_i64())?
+        json.number_field("bitmapTotalBytes", bitmaps.bytes.to_i64())?
+        json.number_field("largeBitmapCount", bitmaps.large_count.to_i64())?
+        json.number_field("largeBitmapTotalBytes", bitmaps.large_bytes.to_i64())?
+    } else {
+        for name in ["bitmapCount", "bitmapTotalBytes", "largeBitmapCount", "largeBitmapTotalBytes"] {
+            json.null_field(name)?
+        }
+    }
+    json.key("databases")?
+    json.open_list()?
+    for database in metadata.databases {
+        json.open_object()?
+        json.text_field("name", database.name)?
+        json.bool_field("isOpen", database.is_open)?
+        json.close_object()?
+    }
+    json.close_list()?
+    json.number_field("retainedYetClearedCount", metadata.cleared_count.to_i64())?
+    json.close_object()?
+}
+
+priv fn write_known_text(mut json: JsonOutput, name: str, text: Option<str>) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    if text is .Some(known) {
+        json.text_field(name, known)?
+    } else {
+        json.null_field(name)?
+    }
+}

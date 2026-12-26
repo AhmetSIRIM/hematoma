@@ -14,7 +14,7 @@ const FULL_JSON: str = """
 {"kind":"arrayEntry","ownerClass":"java.lang.Object[]","name":"0","isSuspect":true}},
 {"objectId":"ID","className":"p.Main","type":"instance","status":"leaking","statusReason":"ObjectWatcher was watching this and Activity#mDestroyed is true","retainedBytes":8,"retainedObjectCount":1,"labels":["key = the key","watchDurationMillis = 50","retainedDurationMillis = 49"],"reference":null}]}]}],"unreachableObjects":[
 {"objectId":"ID","className":"p.Main","type":"instance","status":"leaking","statusReason":"Activity#mDestroyed is true","labels":[]}],"metadata":
-{"Build.VERSION.SDK_INT":"30","Build.MANUFACTURER":"samsung",
+{"sdkInt":30,"manufacturer":"samsung","leakCanaryVersion":null,"processName":null,"classCount":17,"instanceCount":8,"primitiveArrayCount":4,"objectArrayCount":1,"threadCount":0,"heapTotalBytes":1056,"bitmapCount":null,"bitmapTotalBytes":null,"largeBitmapCount":null,"largeBitmapTotalBytes":null,"databases":[],"retainedYetClearedCount":0}}
 """
 
 /// The text with `ID` in place of the ids of the objects.
@@ -32,8 +32,7 @@ test "the JSON has every part of the report" {
     let text = json_of(leaky_app())?
     let expected = FULL_JSON.replace("\n", "").replace("SIGNATURE", sha1("p.Appnextjava.lang.Object[][x]"))
     let shown = without_ids(text)
-    assert shown[..expected.len()] == expected
-    assert text.ends_with("}}\n") && !text.trim_end().contains("\n")
+    assert shown == "$expected\n"
     let _ = std.json.decode<std.json.Value>(text)?
 }
 
@@ -85,4 +84,25 @@ test "the numbers of a leak are sums that never wrap around" {
     assert text.split("\"retainedBytes\":3000000008,\"retainedObjectCount\":1,\"steps\":[").len() == 3
     assert text.split("\"retainedBytes\":3000000008,\"retainedObjectCount\":1,\"labels\":[").len() == 3
     assert text_of(sample, false)?.contains("\n1705032720 bytes retained by leaking objects\nDisplaying only 1 leak trace out of 2 with the same signature\n")
+}
+
+test "metadata that is known has fixed names and numbers" {
+    let metadata = inspect.HeapMetadata {
+        sdk: 34, manufacturer: "m\"", leak_canary_version: .Some("2.14"), process_name: .Some("p.app"), class_count: 1
+        instance_count: 2, primitive_array_count: 3, object_array_count: 4, thread_count: 5, heap_bytes: -6
+        bitmaps: .Some(inspect.BitmapTotals { count: 7, bytes: 8, large_count: 9, large_bytes: 10 })
+        databases: [inspect.Database { name: "a.db", is_open: true }, inspect.Database { name: "b.db", is_open: false }], cleared_count: 11
+    }
+    provide { std.sys.Stdio.Capture } {
+        let json = JsonOutput.new(ReportOutput.new(false))
+        write_json_metadata(mut json, metadata)?
+        JsonOutput.finish(move json)?
+        let expected = """
+{"sdkInt":34,"manufacturer":"m\\"","leakCanaryVersion":"2.14","processName":"p.app","classCount":1,"instanceCount":2,
+"primitiveArrayCount":3,"objectArrayCount":4,"threadCount":5,"heapTotalBytes":-6,"bitmapCount":7,"bitmapTotalBytes":8,
+"largeBitmapCount":9,"largeBitmapTotalBytes":10,"databases":[{"name":"a.db","isOpen":true},{"name":"b.db","isOpen":false}],
+"retainedYetClearedCount":11}
+"""
+        assert std.sys.Stdio.Capture.stdout_text()? == "${expected.replace("\n", "")}\n"
+    }
 }

@@ -1,7 +1,7 @@
 namespace report
 
 /// Goes up when a field changes its meaning or goes away. New fields do not count.
-const JSON_FORMAT_VERSION: u64 = 1
+const JSON_FORMAT_VERSION: i64 = 1
 
 /// The largest whole number that every reader of JSON keeps exact.
 const MAX_JSON_NUMBER: u64 = 9_007_199_254_740_991
@@ -39,11 +39,7 @@ priv fn Analysis.write_json_to(analysis: Analysis, mut json: JsonOutput, file_na
     }
     json.close_list()?
     json.key("metadata")?
-    json.open_object()?
-    for entry in analysis.metadata.entries() {
-        json.text_field(entry.key, entry.value)?
-    }
-    json.close_object()?
+    write_json_metadata(mut json, analysis.metadata)?
     json.close_object()?
 }
 
@@ -145,8 +141,8 @@ priv fn Analysis.write_json_labels(analysis: Analysis, mut json: JsonOutput, not
 }
 
 priv fn write_json_size(mut json: JsonOutput, bytes: u64, count: u64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
-    json.number_field("retainedBytes", std.num.min(bytes, MAX_JSON_NUMBER))?
-    json.number_field("retainedObjectCount", count)?
+    json.number_field("retainedBytes", std.num.min(bytes, MAX_JSON_NUMBER).to_i64())?
+    json.number_field("retainedObjectCount", count.to_i64())?
 }
 
 priv fn reference_kind_name(kind: paths.ReferenceKind) -> str {
