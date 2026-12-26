@@ -453,3 +453,24 @@ test "a referent that is no reference stops the search" {
     let reference = sample.instance(LEGACY_CLASS, [("referent", 5), ("key", key)])
     assert failure(sample)? == "field java.lang.ref.Reference.referent of object ${heap.hex(reference)} is not a reference"
 }
+
+test "a parent that is missing above a context does not stop the rules for contexts" {
+    let sample = heap.SampleHeap.new(4)
+    // Known to the sample, but not in the heap dump.
+    sample.classes.push(heap.SampleClass { id: 0x5555, name: "p.Missing", parent: "", fields: [] })
+    let _ = sample.class("android.view.View", "p.Missing", [("mParent", REFERENCE), ("mContext", REFERENCE), ("mAttachInfo", REFERENCE), ("mWindowAttachCount", INT)])
+    let _ = sample.class("android.widget.Editor", "android.view.View", [("mTextView", REFERENCE)])
+    let _ = sample.class("android.app.Activity", "android.widget.Editor", [("mDestroyed", BOOLEAN)])
+    let _ = sample.class("android.app.Service", "android.app.Activity", [])
+    // Each rule before the one that finds the manager applies to one of its parents.
+    let _ = sample.class("android.app.ApplicationContextManager", "android.app.Service", [("mContext", REFERENCE)])
+    let _ = sample.class("android.app.ContextImpl", OBJECT, [("mOuterContext", REFERENCE)])
+    let other = sample.instance(OBJECT, [])
+    let dead = sample.instance("android.app.Activity", [("mContext", other), ("mDestroyed", 1)])
+    let context = sample.instance("android.app.ContextImpl", [("mOuterContext", dead)])
+    let manager = sample.instance("android.app.ApplicationContextManager", [("android.view.View.mContext", other), ("android.app.ApplicationContextManager.mContext", context)])
+    add_services(mut sample, [0, manager])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == [dead, context, manager]
+    }
+}
