@@ -1,0 +1,67 @@
+namespace heap
+
+test "bytes are decoded like in Java" {
+    let cases: Vec<(Vec<u8>, str)> = [
+        ([], "")
+        (['a', 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80], "a\u{e9}\u{20ac}\u{1f600}")
+        // Bytes that start nothing.
+        ([0x80, 'a', 0xbf], "\u{fffd}a\u{fffd}")
+        ([0xc0, 0x80], "\u{fffd}\u{fffd}")
+        ([0xc1, 0xbf], "\u{fffd}\u{fffd}")
+        ([0xf5, 0x80], "\u{fffd}\u{fffd}")
+        ([0xff], "\u{fffd}")
+        // Cut short, at the end and before another character.
+        ([0xc3], "\u{fffd}")
+        ([0xe2, 0x82], "\u{fffd}")
+        ([0xe2, 0x82, 'a'], "\u{fffd}a")
+        ([0xf0, 0x9f, 0x98], "\u{fffd}")
+        ([0xf0, 0x9f, 0x98, 'a'], "\u{fffd}a")
+        ([0xf0, 0x9f, 0xc3, 0xa9], "\u{fffd}\u{e9}")
+        // Longer than needed, or too large. The first byte counts alone.
+        ([0xe0, 0x9f, 0xbf], "\u{fffd}\u{fffd}\u{fffd}")
+        ([0xe0, 0xa0, 0x80], "\u{800}")
+        ([0xf0, 0x8f, 0xbf, 0xbf], "\u{fffd}\u{fffd}\u{fffd}\u{fffd}")
+        ([0xf0, 0x90, 0x80, 0x80], "\u{10000}")
+        ([0xf4, 0x8f, 0xbf, 0xbf], "\u{10ffff}")
+        ([0xf4, 0x90, 0x80, 0x80], "\u{fffd}\u{fffd}\u{fffd}\u{fffd}")
+        // Half of a pair of surrogates is one character, and so is the start of one at the end.
+        ([0xed, 0x9f, 0xbf], "\u{d7ff}")
+        ([0xed, 0xa0, 0x80], "\u{fffd}")
+        ([0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80], "\u{fffd}\u{fffd}")
+        ([0xed, 0xbf, 0xbf, 'a'], "\u{fffd}a")
+        ([0xed, 0xa0], "\u{fffd}")
+        ([0xed, 0xa0, 'a'], "\u{fffd}a")
+    ]
+    for case in cases {
+        assert decode_utf8(case.0) == case.1
+    }
+}
+
+test "names and strings are decoded like in Java" {
+    let sample = SampleHeap.new(4)
+    // As Android writes an emoji in the name of a class.
+    sample.dump.top_level(0x01, 4 + 6)
+    sample.dump.id(900)
+    for byte in [0xedu8, 0xa0, 0xbd, 0xed, 0xb8, 0x80] {
+        sample.dump.bytes.push_byte(byte)
+    }
+    sample.dump.class_name(0x10, 900)
+    sample.dump.open_segment(0x1c)
+    sample.dump.class_start(0x10, 0, 1)
+    sample.dump.bytes.push_u16_be(0)
+    sample.dump.bytes.push_u16_be(1)
+    sample.dump.id(900)
+    sample.dump.bytes.push_byte(BOOLEAN)
+    sample.dump.close_segment()
+    let array = sample.primitive_array(BYTE, 3, b"\xed\xa0\x80")
+    let string = sample.instance("java.lang.String", [("value", array), ("count", 1)])
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let class = heap.index.classes.find(0x10) ?? hprof.NONE
+        assert heap.class_name(class)? == "\u{fffd}\u{fffd}"
+        assert heap.field_name(heap.places(class)?[0])? == "\u{fffd}\u{fffd}"
+        assert heap.string(Value { bits: string, value_type: .Reference })? == .Some("\u{fffd}")
+    }
+}

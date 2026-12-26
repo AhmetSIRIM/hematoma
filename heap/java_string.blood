@@ -70,7 +70,7 @@ pub fn Heap.text_of(mut heap: Heap, instance: u32) -> Option<JavaText> needs { s
 pub fn Heap.read_text(mut heap: Heap, text: JavaText) -> str needs { std.sys.Fs } fails { HeapError } {
     let bytes = heap.element_bytes(text.array, text.from, text.end)?
     if text.array.element_type is .Byte {
-        return std.text.from_utf8_lossy(bytes)
+        return decode_utf8(bytes)
     }
     let read = ""
     for i in 0..bytes.len() / 2 {
