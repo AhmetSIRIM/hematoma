@@ -8,6 +8,9 @@ const SERVICE: str = "android.app.Service"
 /// takes work once per heap dump is kept in it, so one inspector should do for the whole dump.
 pub struct ObjectInspector {
     priv topics: Vec<Topic>
+    /// Bytes of texts that may still come again. One number for the whole dump, because many objects
+    /// can share the same long texts.
+    priv repeats_left: u64
     priv profiles: ClassProfiles
     priv references: Vec<leaks.KeyedReference>
     /// The indexes of the references, in ascending order of the ids they refer to.
@@ -38,6 +41,7 @@ pub fn ObjectInspector.new(mut heap: heap.Heap, move references: Vec<leaks.Keyed
     }
     ObjectInspector {
         topics: [inspection.topic for inspection in table]
+        repeats_left: MAX_REPEATED_LEN
         profiles: ClassProfiles.new(mut heap, table)?
         references: move references
         by_referent: move by_referent
@@ -59,14 +63,22 @@ pub fn ObjectInspector.new(mut heap: heap.Heap, move references: Vec<leaks.Keyed
 
 /// All labels and reasons for the object. Fails where the analysis of Shark ends with an error.
 pub fn ObjectInspector.inspect(mut inspector: ObjectInspector, mut heap: heap.Heap, object: u32) -> ObjectFindings needs { std.sys.Fs } fails { heap.HeapError } {
-    let findings = FindingsDraft.new(heap.id(object))
+    let draft = FindingsDraft.new(heap.id(object), inspector.repeats_left)
+    let outcome = try inspector.collect(mut heap, object, mut draft)
+    inspector.repeats_left = draft.repeats_left
+    outcome?
+    let FindingsDraft { findings, .. } = move draft
+    findings
+}
+
+priv fn ObjectInspector.collect(mut inspector: ObjectInspector, mut heap: heap.Heap, object: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     inspector.add_watch(mut heap, object, mut findings)?
     match heap.index.objects.kind(object) {
         .Class => findings.not_leaking("a class is never leaking")?
         .Instance => inspector.inspect_instance(mut heap, object, mut findings)?
         .ObjectArray | .PrimitiveArray => {}
     }
-    (move findings).finish()?
+    findings.drop_repeats()?
 }
 
 /// Says that LeakCanary watched the object, once for each reference to it.

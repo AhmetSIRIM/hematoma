@@ -21,46 +21,57 @@ pub fn ObjectFindings.is_empty(findings: ObjectFindings) -> bool {
 /// times, which would fill the memory.
 const MAX_TEXT_LEN: u64 = 67_108_864
 
-/// The most bytes with all repeats. They take no memory, but time.
+/// The most bytes of texts that come again, for a whole heap dump. They take no memory, but time.
 const MAX_REPEATED_LEN: u64 = 1_073_741_824
+
+/// Below this, no text is worth a search for repeats before the end.
+const MIN_SEARCH_LEN: u64 = 65_536
 
 /// Collects the findings of all inspectors about one object.
 struct FindingsDraft {
     object_id: u64
     findings: ObjectFindings
-    /// Bytes of all texts so far.
-    added_len: u64
-    /// Where `added_len` calls for the next search for repeats. Rarely, because it takes time.
+    /// Bytes of all texts in `findings`.
+    len: u64
+    /// The length that calls for the next search for repeats.
     next_search: u64
+    /// Bytes of repeats that are still allowed.
+    repeats_left: u64
 }
 
-pub fn FindingsDraft.new(object_id: u64) -> FindingsDraft {
+pub fn FindingsDraft.new(object_id: u64, repeats_left: u64) -> FindingsDraft {
     FindingsDraft {
         object_id
         findings: ObjectFindings { labels: [], leaking_reasons: [], not_leaking_reasons: [] }
-        added_len: 0
-        next_search: MAX_TEXT_LEN
+        len: 0
+        next_search: MIN_SEARCH_LEN
+        repeats_left
     }
 }
 
 priv fn FindingsDraft.count(mut draft: FindingsDraft, len: u64) fails { heap.HeapError } {
-    draft.added_len += len
-    if draft.added_len > MAX_REPEATED_LEN {
-        fail .TooMuchText(draft.object_id)
-    }
-    if draft.added_len > draft.next_search {
+    draft.len += len
+    if draft.len > draft.next_search {
         draft.drop_repeats()?
-        draft.next_search = draft.added_len + MAX_TEXT_LEN
     }
 }
 
-priv fn FindingsDraft.drop_repeats(mut draft: FindingsDraft) fails { heap.HeapError } {
+/// Keeps the first of each text. Fails when too much is left, or when there were too many repeats.
+pub fn FindingsDraft.drop_repeats(mut draft: FindingsDraft) fails { heap.HeapError } {
     let kept_len = drop_repeated(mut draft.findings.labels)
     kept_len += drop_repeated(mut draft.findings.leaking_reasons)
     kept_len += drop_repeated(mut draft.findings.not_leaking_reasons)
+    let repeated_len = draft.len - kept_len
+    if repeated_len > draft.repeats_left {
+        draft.repeats_left = 0
+        fail .TooMuchText(draft.object_id)
+    }
+    draft.repeats_left -= repeated_len
     if kept_len > MAX_TEXT_LEN {
         fail .TooMuchText(draft.object_id)
     }
+    draft.len = kept_len
+    draft.next_search = kept_len + std.num.max(kept_len / 2, MIN_SEARCH_LEN)
 }
 
 pub fn FindingsDraft.label(mut draft: FindingsDraft, move text: str) fails { heap.HeapError } {

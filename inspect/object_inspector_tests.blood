@@ -198,24 +198,31 @@ test "an instance with fewer bytes than its fields need fails" {
 }
 
 test "more text about one object than fits in memory is refused" {
-    let findings = FindingsDraft.new(0x1230)
+    let findings = FindingsDraft.new(0x1230, MAX_REPEATED_LEN)
     let text = "x".repeat(MAX_TEXT_LEN / 2)
     findings.label("a$text")?
     let refused = (try findings.leaking("b$text")).is_err()
     assert refused
 }
 
-test "more text is refused at the end when it hides behind a repeat" {
-    let findings = FindingsDraft.new(0x1230)
-    let text = "x".repeat(MAX_TEXT_LEN / 2)
-    for prefix in ["a", "a", "b"] {
-        findings.label("$prefix$text")?
-    }
+test "more text is refused at the end when nothing refused it before" {
+    let findings = FindingsDraft.new(0x1230, MAX_REPEATED_LEN)
+    // The second one ends just before the next search for repeats.
+    findings.label("a".repeat(MAX_TEXT_LEN / 64 * 44))?
+    findings.label("b".repeat(MAX_TEXT_LEN / 64 * 21))?
     assert (try (move findings).finish()).is_err()
 }
 
+test "more text is refused when it hides behind a repeat" {
+    let findings = FindingsDraft.new(0x1230, MAX_REPEATED_LEN)
+    let text = "x".repeat(MAX_TEXT_LEN / 2)
+    findings.label("a$text")?
+    findings.label("a$text")?
+    assert (try findings.label("b$text")).is_err()
+}
+
 test "a text that comes again does not count against the limit" {
-    let findings = FindingsDraft.new(0x1230)
+    let findings = FindingsDraft.new(0x1230, MAX_REPEATED_LEN)
     let text = "x".repeat(MAX_TEXT_LEN / 4)
     for _ in 0..9 {
         findings.label(text.clone())?
@@ -227,7 +234,7 @@ test "a text that comes again does not count against the limit" {
 }
 
 test "a text that comes twice is listed once" {
-    let findings = FindingsDraft.new(1)
+    let findings = FindingsDraft.new(1, MAX_REPEATED_LEN)
     for text in ["b", "a", "b", "c", "a"] {
         findings.label(text.clone())?
         findings.leaking(text.clone())?
@@ -237,4 +244,47 @@ test "a text that comes twice is listed once" {
     assert found.labels == ["b", "a", "c"]
     assert found.leaking_reasons == ["b", "a", "c"]
     assert found.not_leaking_reasons == ["b", "a", "c"]
+}
+
+test "repeats may take only so much work" {
+    let text = "x".repeat(MIN_SEARCH_LEN)
+    // Two repeats fit, and the third one is found while texts are added.
+    for (count, is_refused) in [(3u64, false), (4, true)] {
+        let findings = FindingsDraft.new(1, 2 * MIN_SEARCH_LEN)
+        let outcome = try add_copies(mut findings, text, count)
+        assert outcome.is_err() == is_refused
+        assert findings.repeats_left == 0
+    }
+}
+
+fn add_copies(mut findings: FindingsDraft, text: str, count: u64) fails { heap.HeapError } {
+    for _ in 0..count {
+        findings.label(text.clone())?
+    }
+    findings.drop_repeats()?
+}
+
+test "all objects of a dump share the work for repeats" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [("key", REFERENCE), ("description", REFERENCE)])
+    let objects = [sample.instance(OBJECT, []), sample.instance(OBJECT, []), sample.instance(OBJECT, [])]
+    for object in objects {
+        for _ in 0..2 {
+            // Two strings, so that only their texts are the same.
+            let key = sample.string("0123456789")
+            let _ = sample.instance("leakcanary.KeyedWeakReference", [("referent", object), ("key", key), ("description", key)])
+        }
+    }
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let references = leaks.read_keyed_references(mut dump)?
+        let inspector = ObjectInspector.new(mut dump, move references)?
+        let text_len = "key = 0123456789ObjectWatcher was watching this because 0123456789".len()
+        inspector.repeats_left = 2 * text_len
+        let answers = [(try inspector.inspect(mut dump, dump.index.objects.find(id) ?? hprof.NONE)).is_ok() for id in objects]
+        assert answers == [true, true, false]
+    }
 }

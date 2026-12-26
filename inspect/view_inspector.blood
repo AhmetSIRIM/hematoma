@@ -86,7 +86,7 @@ pub fn ViewInspector.add_editor(mut views: ViewInspector, mut heap: heap.Heap, m
     if !(heap.index.objects.kind(view) is .Instance) || !heap.is_instance_of(view, views.view)? {
         return
     }
-    let of_view = FindingsDraft.new(heap.id(view))
+    let of_view = FindingsDraft.new(heap.id(view), findings.repeats_left)
     views.add_view(mut heap, mut contexts, view, mut of_view)?
     findings.add_from((move of_view).finish()?, "Editor#mTextView: ")?
 }
