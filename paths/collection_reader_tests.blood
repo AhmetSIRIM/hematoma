@@ -389,3 +389,133 @@ test "an entry of a weak map must say whether its key is null" {
         assert (failure(sample)? != "") == fails
     }
 }
+
+test "maps and sets of older versions of Java" {
+    for entry_class in [r"java.util.HashMap$Entry", OLD_HASH_ENTRY] {
+        let sample = phone_sample(4)
+        let _ = sample.class(entry_class, OBJECT, [("key", REFERENCE), ("value", REFERENCE), ("next", REFERENCE)])
+        let _ = sample.class("java.util.HashMap", OBJECT, [("table", REFERENCE), ("loadFactor", INT)])
+        let _ = sample.class("java.util.HashSet", OBJECT, [("map", REFERENCE)])
+        let _ = sample.class("java.util.LinkedHashSet", "java.util.HashSet", [])
+        let value = item(mut sample)
+        let element = item(mut sample)
+        let map = map_of(mut sample, "java.util.HashMap", entry_class, [(0, value)])
+        let inner = map_of(mut sample, "java.util.HashMap", entry_class, [(element, 0)])
+        let set = sample.instance("java.util.LinkedHashSet", [("map", inner)])
+        hold(mut sample, sample.instance("p.Pair", [("a", map), ("b", set)]))
+        assert path_from_holder(sample, value)? == "it -> p.Pair.a -> java.util.HashMap[null]"
+        assert path_from_holder(sample, element)? == "it -> p.Pair.b -> java.util.LinkedHashSet[element()]"
+    }
+}
+
+test "a list with the fields of two versions is read like the newer one" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.util.ArrayList", OBJECT, [("elementData", REFERENCE), ("array", REFERENCE), ("size", INT)])
+    let leak = item(mut sample)
+    let elements = sample.object_array(ARRAY, [leak])
+    hold(mut sample, sample.instance("java.util.ArrayList", [("elementData", elements), ("array", 0), ("size", 1)]))
+    assert path_from_holder(sample, leak)? == "it -> java.util.ArrayList[0]"
+}
+
+test "an element that is not in the dump ends the search" {
+    let map = map_sample(4)
+    hold(mut map, map.instance("java.util.HashMap", [("table", map.object_array(ARRAY, [0x7777]))]))
+    assert failure(map)?.contains("object 7777")
+
+    let list = phone_sample(4)
+    let _ = list.class("java.util.ArrayList", OBJECT, [("elementData", REFERENCE), ("size", INT)])
+    hold(mut list, list.instance("java.util.ArrayList", [("elementData", list.object_array(ARRAY, [0x7777])), ("size", 1)]))
+    assert failure(list)?.contains("object 7777")
+}
+
+test "a weak map needs its mark for a null key" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.util.WeakHashMap", OBJECT, [("table", REFERENCE)])
+    assert failure(sample)?.contains("NULL_KEY")
+}
+
+test "a long loop of entries ends the map" {
+    let sample = map_sample(4)
+    let ids = [sample.next_id() for _ in 0..9u64]
+    for i in 0..9u64 {
+        let next = if i == 8 { ids[3] } else { ids[i + 1] }
+        sample.instance_with_id(ids[i], HASH_ENTRY, [("next", next)])
+    }
+    let leak = item(mut sample)
+    let last = sample.instance(HASH_ENTRY, [("value", leak)])
+    hold(mut sample, sample.instance("java.util.HashMap", [("table", sample.object_array(ARRAY, [ids[0], last]))]))
+    assert path_from_holder(sample, leak)? == "it -> java.util.HashMap[null]"
+}
+
+test "what two maps are made of belongs to none of them" {
+    for is_element in [false, true] {
+        let sample = map_sample(4)
+        let shared = item(mut sample)
+        let entries: Vec<(u64, u64)> = if is_element { [(shared, 0)] } else { [] }
+        let first = map_of(mut sample, "java.util.LinkedHashMap", HASH_ENTRY, entries)
+        if !is_element {
+            first = sample.instance("java.util.LinkedHashMap", [("header", shared)])
+        }
+        let second = sample.instance("java.util.LinkedHashMap", [("header", shared)])
+        hold(mut sample, sample.instance("p.Pair", [("a", first), ("b", second)]))
+        // The first map keeps itself, its table and its entry.
+        let kept = if is_element { 3 } else { 1 }
+        let sizes = sizes_of(sample, [first, second])?
+        assert [size.1 for size in sizes] == [kept, 1]
+    }
+}
+
+test "only the first new activity leads to those behind it" {
+    let sample = phone_sample(4)
+    let record = r"android.app.ActivityThread$ActivityClientRecord"
+    let _ = sample.class("android.app.Activity", OBJECT, [("mDestroyed", BOOLEAN)])
+    let _ = sample.class("android.app.ActivityThread", OBJECT, [("mNewActivities", REFERENCE)])
+    let _ = sample.class(record, OBJECT, [("activity", REFERENCE), ("nextIdle", REFERENCE)])
+    let gone = [sample.instance("android.app.Activity", [("mDestroyed", 1)]) for _ in 0..3u64]
+    let records = [sample.instance(record, [("activity", activity)]) for activity in gone]
+    let threads = [sample.instance("android.app.ActivityThread", [("mNewActivities", records[i])]) for i in 0..2u64]
+    hold(mut sample, sample.object_array(ARRAY, [threads[0], records[0], threads[1], records[2]]))
+    let start = "StickyClass -> static p.Holder.it -> java.lang.Object[]"
+    // A record counts as the first one until the next thread is read.
+    assert path_texts(sample, gone)? == [
+        "$start[1] -> $record[0]"
+        "$start[3] -> $record.activity"
+        "$start[2] -> android.app.ActivityThread.mNewActivities? -> $record[0]"
+    ]
+}
+
+test "a part of a collection is a better way only to a leaking object" {
+    let (sample, map, animator, leak) = hidden_animator()
+    let _ = sample.class(KNOWN, OBJECT, [("obj", REFERENCE)])
+    let message = sample.instance(KNOWN, [("obj", animator)])
+    hold(mut sample, sample.instance("p.Pair", [("a", message), ("b", map)]))
+    assert path_from_holder(sample, animator)? == "it -> p.Pair.b -> java.util.LinkedHashMap.header"
+    assert path_from_holder(sample, leak)? == "it -> p.Pair.a -> android.os.Message.obj? -> android.animation.ObjectAnimator.mTarget"
+}
+
+/// A sample with an animator whose target is held by an instance of this class.
+fn animator_sample(holder_class: str, other_field: str) -> (heap.SampleHeap, u64, u64) {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("java.lang.ref.WeakReference", "java.lang.ref.Reference", [])
+    let _ = sample.class("java.lang.ref.SoftReference", "java.lang.ref.Reference", [])
+    let _ = sample.class("android.animation.ObjectAnimator", OBJECT, [("mTarget", REFERENCE), ("other", REFERENCE), ("zone", REFERENCE)])
+    let leak = item(mut sample)
+    let holder = sample.instance(holder_class, [("referent", leak)])
+    let animator = sample.instance("android.animation.ObjectAnimator", [("mTarget", holder), (other_field.clone(), leak)])
+    (move sample, animator, leak)
+}
+
+test "any other way is better than the weak one of an animator" {
+    let (sample, animator, leak) = animator_sample("java.lang.ref.WeakReference", "none")
+    hold(mut sample, sample.instance("p.Pair", [("a", animator), ("b", chain_to(mut sample, leak, 3))]))
+    assert path_from_holder(sample, leak)? == "it -> p.Pair.b -> p.Pair.a -> p.Pair.a -> p.Pair.a"
+
+    let (held, holding_animator, held_leak) = animator_sample("java.lang.ref.WeakReference", "other")
+    hold(mut held, holding_animator)
+    assert path_from_holder(held, held_leak)? == "it -> android.animation.ObjectAnimator.other"
+
+    let (soft, soft_animator, soft_leak) = animator_sample("java.lang.ref.SoftReference", "none")
+    hold(mut soft, soft_animator)
+    assert !path_from_holder(soft, soft_leak)?.ends_with("ObjectAnimator.mTarget")
+}
