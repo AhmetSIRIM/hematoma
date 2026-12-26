@@ -1,4 +1,4 @@
-namespace paths
+namespace heap
 
 test "the exact number never wraps around, and the other one does like in Shark" {
     let sum = ByteCount.of(0xffff_ffff)

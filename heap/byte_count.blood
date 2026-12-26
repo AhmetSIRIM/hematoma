@@ -1,13 +1,13 @@
-namespace paths
+namespace heap
 
 /// A number of bytes, exact and as Shark counts them.
 @derive(Copy, Eq)
 pub struct ByteCount {
     /// Never negative. It stops at the largest number instead of wrapping around, because arrays that
     /// count again and again inside each other can come to any size.
-    exact: u64
+    pub exact: u64
     /// The last 32 bits, which Shark takes for a signed number.
-    wrapped: u32
+    pub wrapped: u32
 }
 
 pub fn ByteCount.of(bytes: u64) -> ByteCount {

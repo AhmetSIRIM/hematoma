@@ -25,7 +25,8 @@ pub fn DominatorTree.retained_sizes(tree: DominatorTree, mut heap: heap.Heap, ob
     }
     wanted.sort_u64()
     wanted.dedup()
-    let bytes = Vec.filled(wanted.len(), ByteCount.of(0))
+    let nothing: heap.ByteCount = .of(0)
+    let bytes = Vec.filled(wanted.len(), nothing)
     let counts = Vec.filled(wanted.len(), 0u32)
 
     let owners = tree.nearest_above(wanted)
@@ -55,7 +56,7 @@ pub fn DominatorTree.retained_sizes(tree: DominatorTree, mut heap: heap.Heap, ob
     }
     characters.sort_u64()
     let last = hprof.NONE
-    let last_bytes = ByteCount.of(0)
+    let last_bytes: heap.ByteCount = .of(0)
     for key in characters {
         let array = (key >> 32).to_u32()
         if array != last {
