@@ -123,3 +123,15 @@ test "a leak has all its traces, and its numbers are their sums" {
     assert text.contains("\"retainedBytes\":8,\"retainedObjectCount\":1,\"steps\":[")
     assert text.contains("\"retainedBytes\":16,\"retainedObjectCount\":2,\"steps\":[")
 }
+
+test "no number is larger than all readers of JSON can keep" {
+    let sample = app_sample()
+    let end = activity(mut sample, true, 0)
+    paths.hold(mut sample, end)
+    let analysis = analyzed(sample)?
+    analysis.application_leaks[0].retained_bytes = std.u64.MAX
+    provide { std.sys.Stdio.Capture } {
+        analysis.write_json("a.hprof", "1.2.3")?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"retainedBytes\":9007199254740991,\"retainedObjectCount\":1,\"traces\"")
+    }
+}
