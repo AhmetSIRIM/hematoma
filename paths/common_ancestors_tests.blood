@@ -1,0 +1,66 @@
+namespace paths
+
+fn next_random(mut state: u64, below: u64) -> u64 {
+    state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    (state >> 33) % below
+}
+
+/// The answer that a walk up the tree gives. A parent has a smaller number than its node.
+fn walked_ancestor(parents: [u32], a: u32, b: u32) -> u32 {
+    let left = a
+    let right = b
+    while left != right {
+        if left > right {
+            left = parents[left.to_u64()]
+        } else {
+            right = parents[right.to_u64()]
+        }
+    }
+    left
+}
+
+test "common ancestors are the same as in a walk, also while nodes move up" {
+    let state: u64 = 7
+    for shape in 0..60 {
+        // Some trees are almost one chain and others are flat.
+        let reach = 1 + (shape % 10) * (shape % 10)
+        let parents: Vec<u32> = [hprof.NONE, 0]
+        let ancestors = CommonAncestors.new(parents)
+        for _ in 0..400 {
+            let count = parents.len()
+            if next_random(mut state, 3) > 0 {
+                let parent = (count - 1 - std.num.min(next_random(mut state, reach), count - 1)).to_u32()
+                parents.push(parent)
+                ancestors.add(parent)
+            }
+            let a = next_random(mut state, count).to_u32()
+            let b = next_random(mut state, count).to_u32()
+            let nearest = walked_ancestor(parents, a, b)
+            assert ancestors.of(a, b) == nearest
+            if a != 0 && nearest != a {
+                parents[a.to_u64()] = nearest
+                ancestors.move_to(a, nearest)
+            }
+        }
+    }
+}
+
+test "dominators are the same in a deep tree" {
+    let state: u64 = 11
+    let walked = DominatorTree.new(2000)
+    let deep = DominatorTree.new(2000)
+    deep.prepare_ancestors()
+    for object in 0..2000u32 {
+        let from = object - std.num.min(next_random(mut state, 3).to_u32(), object)
+        walked.add(object, from)
+        deep.add(object, from)
+        for _ in 0..3 {
+            let number = 1 + next_random(mut state, object.to_u64() + 1).to_u32()
+            let other = next_random(mut state, object.to_u64() + 2).to_u32()
+            walked.join(number, other)
+            deep.join(number, other)
+        }
+    }
+    assert !walked.is_deep
+    assert walked.dominators == deep.dominators
+}

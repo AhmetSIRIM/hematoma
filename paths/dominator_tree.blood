@@ -12,12 +12,21 @@ pub struct DominatorTree {
     /// For each number, the number of its dominator. Like in Shark it is not corrected when the
     /// dominators above it change later, so it is not always the nearest.
     dominators: Vec<u32>
+    /// Steps that were made up the tree so far.
     priv steps: u64
+    /// Takes over from the steps when there are too many of them.
+    priv is_deep: bool
+    /// Empty until then.
+    priv ancestors: CommonAncestors
 }
 
-/// How many steps up the dominators are made at most. Real heap dumps need about one for each
-/// object, but one can be built to need far more. Shark follows it to the end.
-priv const MAX_STEPS_UP: u64 = 4_294_967_296
+/// How many steps up the tree an object takes on average before `CommonAncestors` is worth it. Real
+/// heap dumps take one or two, but a long chain with a reference from each of its objects to the
+/// same one can take millions.
+priv const FAIR_STEPS: u64 = 16
+
+/// With `CommonAncestors` at hand, only so many steps are tried before it is asked.
+priv const SHORT_WALK: u64 = 32
 
 pub fn DominatorTree.new(object_count: u64) -> DominatorTree {
     let tree = DominatorTree {
@@ -25,6 +34,8 @@ pub fn DominatorTree.new(object_count: u64) -> DominatorTree {
         objects: Vec.with_capacity(object_count + 1)
         dominators: Vec.with_capacity(object_count + 1)
         steps: 0
+        is_deep: false
+        ancestors: CommonAncestors.new([])
     }
     tree.objects.push(hprof.NONE)
     tree.dominators.push(0)
@@ -42,19 +53,23 @@ pub fn DominatorTree.add(mut tree: DominatorTree, object: u32, from: u32) {
     tree.numbers[object.to_u64()] = tree.objects.len().to_u32()
     tree.objects.push(object)
     tree.dominators.push(from)
+    if tree.is_deep {
+        tree.ancestors.add(from)
+    }
 }
 
 /// Takes note of another way to an object, from the one with the number `from`. Its dominator is
 /// then the nearest object that is above both ways.
 @inline
-pub fn DominatorTree.join(mut tree: DominatorTree, number: u32, from: u32) fails { heap.HeapError } {
+pub fn DominatorTree.join(mut tree: DominatorTree, number: u32, from: u32) {
     let known = tree.dominators[number.to_u64()]
     if known == 0 || known == from {
         return
     }
+    let most = if tree.is_deep { SHORT_WALK } else { std.u64.MAX }
     let other = from
     let steps: u64 = 0
-    while known != other {
+    while known != other && steps < most {
         if known > other {
             known = tree.dominators[known.to_u64()]
         } else {
@@ -62,9 +77,31 @@ pub fn DominatorTree.join(mut tree: DominatorTree, number: u32, from: u32) fails
         }
         steps += 1
     }
-    tree.dominators[number.to_u64()] = known
     tree.steps += steps
-    if tree.steps > MAX_STEPS_UP {
-        fail .TooTangled
+    if tree.is_deep {
+        tree.join_deep(number, known, other)
+        return
+    }
+    tree.dominators[number.to_u64()] = known
+    if tree.steps > FAIR_STEPS * tree.objects.len() + (1 << 20) {
+        tree.prepare_ancestors()
+    }
+}
+
+@inline(never)
+pub fn DominatorTree.prepare_ancestors(mut tree: DominatorTree) {
+    let parents = tree.dominators.clone()
+    parents[0] = hprof.NONE
+    tree.ancestors = CommonAncestors.new(parents)
+    tree.is_deep = true
+}
+
+/// Makes the nearest common ancestor of `a` and `b` the dominator of the object.
+@inline(never)
+priv fn DominatorTree.join_deep(mut tree: DominatorTree, number: u32, a: u32, b: u32) {
+    let nearest = if a == b { a } else { tree.ancestors.of(a, b) }
+    if nearest != tree.dominators[number.to_u64()] {
+        tree.ancestors.move_to(number, nearest)
+        tree.dominators[number.to_u64()] = nearest
     }
 }

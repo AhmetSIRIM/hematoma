@@ -68,7 +68,7 @@ pub fn PathSearch.run(mut heap: heap.Heap, mut reader: ReferenceReader, roots: [
         let _ = search.is_leaking.insert(object)
     }
     for root in roots {
-        search.reach(root.object, 0, root.is_low_priority, false)?
+        search.reach(root.object, 0, root.is_low_priority, false)
     }
     while search.next_object() is .Some(object) {
         let from = search.tree.number_of(object)
@@ -84,7 +84,7 @@ pub fn PathSearch.run(mut heap: heap.Heap, mut reader: ReferenceReader, roots: [
                 let entry = reader.list.entries[at]
                 let target = entry & ENTRY_OBJECT
                 if target < MISSING_ENTRY {
-                    search.reach(target, from, entry & LOW_PRIORITY != 0, false)?
+                    search.reach(target, from, entry & LOW_PRIORITY != 0, false)
                 } else if target == MISSING_ENTRY && is_instance {
                     // Reading the instance again tells which object is missing.
                     reader.read<heap.HeapError>(mut heap, object) { _ => {} }?
@@ -92,7 +92,7 @@ pub fn PathSearch.run(mut heap: heap.Heap, mut reader: ReferenceReader, roots: [
             }
         } else {
             reader.read<heap.HeapError>(mut heap, object) { reference =>
-                search.reach(reference.object, from, reference.is_low_priority, reference.is_leaf)?
+                search.reach(reference.object, from, reference.is_low_priority, reference.is_leaf)
             }?
         }
     }
@@ -117,7 +117,7 @@ priv fn PathSearch.next_object(mut search: PathSearch) -> Option<u32> {
 
 /// Takes note of a reference to an object from the one with the number `from`.
 @inline
-priv fn PathSearch.reach(mut search: PathSearch, object: u32, from: u32, is_low_priority: bool, is_leaf: bool) fails { heap.HeapError } {
+priv fn PathSearch.reach(mut search: PathSearch, object: u32, from: u32, is_low_priority: bool, is_leaf: bool) {
     let is_low = is_low_priority || search.is_low_only
     let number = search.tree.number_of(object)
     if number == 0 {
@@ -135,7 +135,7 @@ priv fn PathSearch.reach(mut search: PathSearch, object: u32, from: u32, is_low_
         }
         return
     }
-    search.tree.join(number, from)?
+    search.tree.join(number, from)
     if !is_low && search.waits_low.contains(object) && (!is_leaf || search.is_leaking.contains(object)) {
         search.waits_low.remove(object)
         search.came_from[number.to_u64()] = from | IS_RAISED
