@@ -1,0 +1,312 @@
+namespace leaks
+
+const REFERENCE: u8 = 2
+const BOOLEAN: u8 = 4
+const INT: u8 = 10
+const LONG: u8 = 11
+
+const OBJECT: str = "java.lang.Object"
+const WRAPPER: str = "android.content.ContextWrapper"
+const DECOR_CONTEXT: str = "com.android.internal.policy.DecorContext"
+const DECOR_VIEW: str = "com.android.internal.policy.DecorView"
+
+/// A dump with the contexts, windows and views of Android, and with an app that extends them.
+fn android_sample(id_size: u64) -> heap.SampleHeap {
+    let sample = heap.SampleHeap.new(id_size)
+    let _ = sample.class(WRAPPER, OBJECT, [("mBase", REFERENCE)])
+    let _ = sample.class("android.app.ContextImpl", OBJECT, [("mOuterContext", REFERENCE)])
+    let _ = sample.class("android.app.Activity", WRAPPER, [("mDestroyed", BOOLEAN)])
+    let _ = sample.class("android.app.Application", WRAPPER, [])
+    let _ = sample.class("android.app.Service", WRAPPER, [])
+    let _ = sample.class("p.Main", "android.app.Activity", [])
+    let _ = sample.class("p.App", "android.app.Application", [])
+    let _ = sample.class("p.Sync", "android.app.Service", [])
+    let _ = sample.class(DECOR_CONTEXT, WRAPPER, [("mPhoneWindow", REFERENCE)])
+    let _ = sample.class("android.view.Window", OBJECT, [("mContext", REFERENCE), ("mDestroyed", BOOLEAN)])
+    let _ = sample.class("android.view.View", OBJECT, [("mParent", REFERENCE), ("mContext", REFERENCE), ("mAttachInfo", REFERENCE), ("mWindowAttachCount", INT)])
+    let _ = sample.class(DECOR_VIEW, "android.view.View", [])
+    let _ = sample.class("p.Label", "android.view.View", [])
+    let _ = sample.class("android.widget.Editor", OBJECT, [("mTextView", REFERENCE)])
+    sample
+}
+
+/// The ids of the leaking objects.
+fn leaking_ids(sample: heap.SampleHeap) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError, heap.HeapError } {
+    sample.save("a.hprof")?
+    saved_leaking_ids()?
+}
+
+fn saved_leaking_ids() -> Vec<u64> needs { std.sys.Fs } fails { heap.HeapError } {
+    let dump = heap.Heap.open("a.hprof")?
+    defer heap.Heap.close(move dump)
+    let objects = find_leaking_objects(mut dump)?
+    [dump.id(object) for object in objects]
+}
+
+/// Why the dump cannot be searched, or an empty text when it can.
+fn failure(sample: heap.SampleHeap) -> str fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        match try saved_leaking_ids() {
+            .Ok(_) => ""
+            .Err(why) => "$why"
+        }
+    }
+}
+
+test "destroyed activities and contexts that lead to them are leaking" {
+    for id_size in [4u64, 8] {
+        let sample = android_sample(id_size)
+        let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+        let alive = sample.instance("p.Main", [])
+        let app = sample.instance("p.App", [])
+        let base = sample.instance("android.app.ContextImpl", [("mOuterContext", app)])
+        let _ = sample.instance(WRAPPER, [("mBase", alive)])
+        let _ = sample.instance(WRAPPER, [("mBase", base)])
+        let _ = sample.instance(WRAPPER, [("mBase", app)])
+        let _ = sample.instance(WRAPPER, [])
+        let inner = sample.instance(WRAPPER, [("mBase", dead)])
+        let outer = sample.instance(WRAPPER, [("mBase", inner)])
+        let of_dead = sample.instance("android.app.ContextImpl", [("mOuterContext", dead)])
+        let _ = sample.instance("android.app.ContextImpl", [("mOuterContext", alive)])
+        // The window decides for these, but only an activity or a wrapper in it counts.
+        let window = sample.instance("android.view.Window", [("mContext", dead)])
+        let through_window = sample.instance(DECOR_CONTEXT, [("mBase", app), ("mPhoneWindow", window)])
+        let wrapped = sample.instance("android.view.Window", [("mContext", outer)])
+        let through_wrapped = sample.instance(DECOR_CONTEXT, [("mBase", base), ("mPhoneWindow", wrapped)])
+        // The base is an application, so the wrapper in the window is not followed.
+        let _ = sample.instance(DECOR_CONTEXT, [("mBase", app), ("mPhoneWindow", wrapped)])
+        provide { std.sys.MemFs } {
+            assert leaking_ids(sample)? == [dead, inner, outer, of_dead, through_window, through_wrapped]
+        }
+    }
+}
+
+test "wrappers in a loop or in a long chain come to an end" {
+    let sample = android_sample(4)
+    let loop_start = sample.next_id()
+    let loop_end = sample.instance(WRAPPER, [("mBase", loop_start)])
+    sample.instance_with_id(loop_start, WRAPPER, [("mBase", loop_end)])
+    let _ = sample.instance(WRAPPER, [("mBase", loop_end)])
+    let context = sample.instance("p.Main", [("mDestroyed", 1)])
+    let expected: Vec<u64> = [context]
+    for _ in 0..3000 {
+        context = sample.instance(WRAPPER, [("mBase", context)])
+        expected.push(context)
+    }
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == expected
+    }
+}
+
+test "an activity of an old version does not tell that it is destroyed" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class(WRAPPER, OBJECT, [("mBase", REFERENCE)])
+    let _ = sample.class("android.app.Activity", WRAPPER, [])
+    let activity = sample.instance("android.app.Activity", [])
+    let _ = sample.instance(WRAPPER, [("mBase", activity)])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)?.is_empty()
+    }
+}
+
+test "the root view of a window that is gone is leaking" {
+    for id_size in [4u64, 8] {
+        let sample = android_sample(id_size)
+        let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+        let alive = sample.instance("p.Main", [])
+        let other = sample.instance(OBJECT, [])
+        let of_dead = sample.instance("p.Label", [("mContext", dead)])
+        let _ = sample.instance("p.Label", [("mContext", dead), ("mParent", of_dead)])
+        let detached = sample.instance(DECOR_VIEW, [("mContext", alive), ("mWindowAttachCount", 1)])
+        let attached = sample.instance(DECOR_VIEW, [("mContext", alive), ("mWindowAttachCount", 1), ("mAttachInfo", other)])
+        let _ = sample.instance(DECOR_VIEW, [("mContext", alive)])
+        let _ = sample.instance(DECOR_VIEW, [("mContext", alive), ("mWindowAttachCount", 0xffff_ffff)])
+        // A view without a parent can wait in a cache. One with a parent that is no view cannot.
+        let _ = sample.instance("p.Label", [("mContext", alive), ("mWindowAttachCount", 1)])
+        let in_other = sample.instance("p.Label", [("mContext", alive), ("mWindowAttachCount", 1), ("mParent", other)])
+        let of_leak = sample.instance("android.widget.Editor", [("mTextView", detached)])
+        let _ = sample.instance("android.widget.Editor", [("mTextView", attached)])
+        let _ = sample.instance("android.widget.Editor", [("mTextView", other)])
+        let _ = sample.instance("android.widget.Editor", [])
+        provide { std.sys.MemFs } {
+            assert leaking_ids(sample)? == [dead, of_dead, detached, in_other, of_leak]
+        }
+    }
+}
+
+/// Adds the thread of the app with a map of services.
+fn add_services(mut sample: heap.SampleHeap, entries: Vec<u64>) {
+    let _ = sample.class("java.lang.Object[]", OBJECT, [])
+    let _ = sample.class("android.util.ArrayMap", OBJECT, [("mArray", REFERENCE)])
+    let thread = sample.next_id()
+    let _ = sample.class_with_statics("android.app.ActivityThread", OBJECT, [("mServices", REFERENCE)], [("sCurrentActivityThread", REFERENCE, thread)])
+    let array = sample.object_array("java.lang.Object[]", entries)
+    let map = sample.instance("android.util.ArrayMap", [("mArray", array)])
+    sample.instance_with_id(thread, "android.app.ActivityThread", [("mServices", map)])
+}
+
+test "a service that is not a value in the map of services is leaking" {
+    for id_size in [4u64, 8] {
+        let sample = android_sample(id_size)
+        let alive = sample.instance("p.Sync", [])
+        let stopped = sample.instance("p.Sync", [])
+        let key = sample.instance("p.Sync", [])
+        add_services(mut sample, [key, alive, 0, 0, stopped])
+        provide { std.sys.MemFs } {
+            assert leaking_ids(sample)? == [stopped, key]
+        }
+    }
+    let sample = android_sample(4)
+    let _ = sample.instance("p.Sync", [])
+    assert failure(sample)? == "class android.app.ActivityThread is not in the heap dump"
+}
+
+test "fragments, queues, scopes, windows and toasts tell when they are done" {
+    for id_size in [4u64, 8] {
+        // The second round uses the names that these fields had in old versions.
+        for is_old in [false, true] {
+            let state_field = if is_old { "mState" } else { "state" }
+            let quit_field = if is_old { "mQuiting" } else { "mQuitting" }
+            let sample = android_sample(id_size)
+            let _ = sample.class("android.app.ApplicationContextManager", OBJECT, [("mContext", REFERENCE)])
+            let _ = sample.class("android.app.Fragment", OBJECT, [("mFragmentManager", REFERENCE)])
+            let _ = sample.class("android.support.v4.app.Fragment", OBJECT, [("mFragmentManager", REFERENCE)])
+            let _ = sample.class("androidx.fragment.app.Fragment", OBJECT, [("mLifecycleRegistry", REFERENCE)])
+            let _ = sample.class("androidx.lifecycle.LifecycleRegistry", OBJECT, [(state_field.clone(), REFERENCE)])
+            let _ = sample.class("java.lang.Enum", OBJECT, [("name", REFERENCE)])
+            let _ = sample.class("p.State", "java.lang.Enum", [])
+            let _ = sample.class("android.os.MessageQueue", OBJECT, [(quit_field.clone(), BOOLEAN)])
+            let _ = sample.class("mortar.MortarScope", OBJECT, [("dead", BOOLEAN)])
+            let _ = sample.class("android.view.ViewRootImpl", OBJECT, [("mView", REFERENCE), ("mContext", REFERENCE)])
+            let _ = sample.class("android.widget.Toast", OBJECT, [("mTN", REFERENCE)])
+            let _ = sample.class("android.widget.Toast$$TN", OBJECT, [("mWM", REFERENCE), ("mView", REFERENCE)])
+            let other = sample.instance(OBJECT, [])
+            let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+            let alive = sample.instance("p.Main", [])
+            let expected: Vec<u64> = [dead]
+
+            let context_of_dead = sample.instance("android.app.ContextImpl", [("mOuterContext", dead)])
+            let context_of_alive = sample.instance("android.app.ContextImpl", [("mOuterContext", alive)])
+            expected.push(context_of_dead)
+            expected.push(sample.instance("android.app.ApplicationContextManager", [("mContext", context_of_dead)]))
+            let _ = sample.instance("android.app.ApplicationContextManager", [("mContext", context_of_alive)])
+
+            for class in ["android.app.Fragment", "android.support.v4.app.Fragment"] {
+                expected.push(sample.instance(class, []))
+                let _ = sample.instance(class, [("mFragmentManager", other)])
+            }
+            for name in ["DESTROYED", "RESUMED"] {
+                let text = sample.string(name)
+                let state = sample.instance("p.State", [("name", text)])
+                let registry = sample.instance("androidx.lifecycle.LifecycleRegistry", [(state_field.clone(), state)])
+                let fragment = sample.instance("androidx.fragment.app.Fragment", [("mLifecycleRegistry", registry)])
+                if name == "DESTROYED" {
+                    expected.push(fragment)
+                }
+            }
+            let _ = sample.instance("androidx.fragment.app.Fragment", [])
+
+            expected.push(sample.instance("android.os.MessageQueue", [(quit_field.clone(), 1)]))
+            expected.push(sample.instance("mortar.MortarScope", [("dead", 1)]))
+            expected.push(sample.instance("android.view.Window", [("mDestroyed", 1)]))
+            for class in ["android.os.MessageQueue", "mortar.MortarScope", "android.view.Window"] {
+                let _ = sample.instance(class, [])
+            }
+
+            expected.push(sample.instance("android.view.ViewRootImpl", []))
+            expected.push(sample.instance("android.view.ViewRootImpl", [("mView", other), ("mContext", dead)]))
+            let _ = sample.instance("android.view.ViewRootImpl", [("mView", other), ("mContext", alive)])
+
+            let hidden = sample.instance("android.widget.Toast$$TN", [("mWM", other)])
+            let shown = sample.instance("android.widget.Toast$$TN", [("mWM", other), ("mView", other)])
+            let fresh = sample.instance("android.widget.Toast$$TN", [])
+            expected.push(sample.instance("android.widget.Toast", [("mTN", hidden)]))
+            let _ = sample.instance("android.widget.Toast", [("mTN", shown)])
+            let _ = sample.instance("android.widget.Toast", [("mTN", fresh)])
+            provide { std.sys.MemFs } {
+                assert leaking_ids(sample)? == expected
+            }
+        }
+    }
+}
+
+test "objects that LeakCanary waits for are leaking" {
+    for id_size in [4u64, 8] {
+        let sample = heap.SampleHeap.new(id_size)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+        let _ = sample.class_with_statics(CURRENT_CLASS, "java.lang.ref.Reference", [("key", REFERENCE), ("description", REFERENCE), ("watchUptimeMillis", LONG), ("retainedUptimeMillis", LONG)], [("heapDumpUptimeMillis", LONG, 10_000)])
+        let _ = sample.class("p.Derived", CURRENT_CLASS, [])
+        let key = sample.string("key")
+        let retained = sample.instance(OBJECT, [])
+        let watched = sample.instance(OBJECT, [])
+        let by_derived = sample.instance(OBJECT, [])
+        let array = sample.chars("abc")
+        let _ = sample.instance(CURRENT_CLASS, [("referent", retained), ("key", key), ("description", key), ("watchUptimeMillis", 1000), ("retainedUptimeMillis", 6000)])
+        let _ = sample.instance(CURRENT_CLASS, [("referent", retained), ("key", key), ("retainedUptimeMillis", 7000)])
+        let _ = sample.instance(CURRENT_CLASS, [("referent", watched), ("key", key), ("retainedUptimeMillis", std.u64.MAX)])
+        // Shark takes this one for a reference that is not retained yet.
+        let _ = sample.instance(CURRENT_CLASS, [("referent", array), ("key", key), ("retainedUptimeMillis", 10_001)])
+        let _ = sample.instance(CURRENT_CLASS, [("referent", 0), ("key", key)])
+        let _ = sample.instance(CURRENT_CLASS, [("referent", 0x999), ("key", key)])
+        let _ = sample.instance("p.Derived", [("referent", by_derived), ("key", key)])
+        provide { std.sys.MemFs } {
+            assert leaking_ids(sample)? == [retained]
+            let dump = heap.Heap.open("a.hprof")?
+            defer heap.Heap.close(move dump)
+            let references = read_keyed_references(mut dump)?
+            assert references.len() == 6
+            assert references[0].watched_millis == .Some(9000) && references[0].retained_millis == .Some(4000)
+            assert references[0].description.is_some() && references[1].description.is_none()
+            assert !references[2].is_retained()
+        }
+    }
+}
+
+test "references of old LeakCanary versions always count" {
+    for class in [CURRENT_CLASS, LEGACY_CLASS] {
+        let sample = heap.SampleHeap.new(4)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+        let _ = sample.class(class, "java.lang.ref.Reference", [("key", REFERENCE), ("name", REFERENCE)])
+        let key = sample.string("key")
+        let object = sample.instance(OBJECT, [])
+        let _ = sample.instance(class, [("referent", object), ("key", key), ("name", key)])
+        provide { std.sys.MemFs } {
+            assert leaking_ids(sample)? == [object]
+        }
+        let without_key = sample.instance(class, [("referent", object)])
+        assert failure(sample)? == "field $class.key of object ${heap.hex(without_key)} is not a string"
+    }
+}
+
+test "an object on which Shark gives up stops the search with a message" {
+    let sample = android_sample(4)
+    let view = sample.instance("android.view.View", [])
+    assert failure(sample)? == "field android.view.View.mContext of object ${heap.hex(view)} is not a reference to an instance"
+
+    let sample = android_sample(4)
+    let _ = sample.instance("android.app.ContextImpl", [("mOuterContext", 0x999)])
+    assert failure(sample)? == "object 999 is not in the heap dump, but something refers to it"
+}
+
+test "a gap above a class matters only when no rule finds the object before" {
+    let sample = heap.SampleHeap.new(4)
+    sample.dump.text(200, "mortar.MortarScope")
+    sample.dump.text(201, "dead")
+    sample.dump.class_name(0x10, 200)
+    sample.dump.open_segment(0x1c)
+    sample.dump.class_start(0x10, 0x5555, 1)
+    sample.dump.bytes.push_u16_be(0)
+    sample.dump.bytes.push_u16_be(1)
+    sample.dump.id(201)
+    sample.dump.bytes.push_byte(BOOLEAN)
+    sample.dump.instance(0x20, 0x10, b"\x01")
+    sample.dump.close_segment()
+    assert failure(sample)? == "the parent of class 10 is not in the heap dump"
+
+    let sample = heap.SampleHeap.new(4)
+    sample.dump.open_segment(0x1c)
+    sample.dump.instance(0x20, 0x5555, b"")
+    sample.dump.close_segment()
+    assert failure(sample)? == "the class of object 20 is not in the heap dump"
+}

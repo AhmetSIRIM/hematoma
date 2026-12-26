@@ -1,0 +1,11 @@
+namespace hematoma
+
+/// The number of leaking objects, and then the id and the class of each, one per line.
+pub fn leaking_text(mut heap: heap.Heap) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let objects = leaks.find_leaking_objects(mut heap)?
+    let text = "Leaking objects: ${objects.len()}\n"
+    for object in objects {
+        text.push("${heap.hex_id(object)} ${heap.class_name_of(object)?}\n")
+    }
+    text
+}

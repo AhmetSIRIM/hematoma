@@ -99,6 +99,11 @@ pub fn Heap.object_text(mut heap: Heap, object: u32) -> str needs { std.sys.Fs }
     "$kind @${heap.signed_id(object)} of $name"
 }
 
+/// The id as the file holds it, in lowercase hexadecimal.
+pub fn Heap.hex_id(heap: Heap, object: u32) -> str {
+    hex(heap.id(object))
+}
+
 /// The id as Shark prints it: as a signed number, so half of the ids are negative.
 pub fn Heap.signed_id(heap: Heap, object: u32) -> i64 {
     let id = heap.id(object)

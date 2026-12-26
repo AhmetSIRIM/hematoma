@@ -4,14 +4,23 @@ A command line tool that finds memory leaks in Android heap dumps, written in
 [Blood](https://github.com/anomalyco/blood). It aims to give the same answers as
 [Shark](https://square.github.io/leakcanary/shark/), LeakCanary's own tool, with less time and memory.
 
-It does not find leaks yet. For now it reads a heap dump and counts what is in it:
-
 ```sh
 blood build -o hematoma
-./hematoma summary app.hprof
+./hematoma leaking app.hprof   # lists the objects that should be gone
+./hematoma summary app.hprof   # counts what is in the heap dump
 ```
 
-The exit code is 0 when all is well, 1 when the file cannot be read or is damaged, and 2 for wrong usage.
+It does not say yet what keeps a leaking object in memory. The list has the id and the class of each object:
+
+```
+Leaking objects: 2
+12d368b8 com.example.leakcanary.MainActivity
+12d3a040 android.app.ContextImpl
+```
+
+The exit code is 0 when all is well, 1 when the file cannot be read or something in it is broken, and 2 for wrong
+usage. An object that Shark cannot judge, such as a view without a context, stops hematoma too, with a message that
+names the object.
 
 ## How it is built
 
@@ -19,6 +28,7 @@ The exit code is 0 when all is well, 1 when the file cannot be read or is damage
   class and name. Texts, and the values of instances and arrays, stay in the file and are read when they are
   needed. The values of static fields are kept in memory.
 - `heap/` reads the objects on top of that index: classes, fields, elements and strings.
+- `leaks/` knows the classes of Android and LeakCanary, and has a table of rules that tell when an object is leaking.
 - The folder above them holds the commands.
 
 A heap dump is untrusted input, so every length in it is checked before it is used.
@@ -27,6 +37,7 @@ A heap dump is untrusted input, so every length in it is checked before it is us
 
 - Files of 4 GiB or more are refused, because positions are kept in 32 bits to save memory.
 - Ids of 1 or 2 bytes are refused. No known runtime writes them, and Shark's index does not support them either.
-- A dump where the parents of a class lead back to it is refused. Shark would follow them forever.
+- A dump where the parents of a class lead back to it is refused. Shark would follow them forever. So is a class
+  with thousands of parents, which no real app has.
 - Four kinds of broken records are read differently: heap info in a dump with 8-byte ids, class names in a record
   of the wrong length, instance fields of an unknown type, and arrays whose size in bytes does not fit in 32 bits.

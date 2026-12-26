@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-readonly all_modes=(summary)
+readonly all_modes=(summary leaking)
 
 files=()
 modes=("${all_modes[@]}")

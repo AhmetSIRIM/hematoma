@@ -1,0 +1,259 @@
+namespace leaks
+
+/// All objects that Shark considers leaking, in ascending order of their ids as unsigned numbers.
+pub fn find_leaking_objects(mut heap: heap.Heap) -> Vec<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let leaking_ids: Vec<u64> = []
+    for reference in read_keyed_references(mut heap)? {
+        if reference.is_retained() && heap.index.objects.find(reference.referent).is_some() && reference.referent != 0 {
+            leaking_ids.push(reference.referent)
+        }
+    }
+    leaking_ids.sort_u64()
+    let watched_ids = leaking_ids.clone()
+
+    let rules = leak_rules()
+    let finder = LeakFinder.new(mut heap, rules)?
+    let class_rules = ClassRules.new(mut heap, rules)?
+    for i in 0..heap.index.objects.len() {
+        let object = i.to_u32()
+        if !(heap.index.objects.kind(object) is .Instance) {
+            continue
+        }
+        let applying = if heap.index.objects.class(object) is .Some(class) { class_rules.of(heap, class) } else { BROKEN_CLASS }
+        if applying == 0 || (try watched_ids.binary_search(heap.id(object))).is_ok() {
+            continue
+        }
+        if finder.is_leaking(mut heap, object, applying)? {
+            leaking_ids.push(heap.id(object))
+        }
+    }
+
+    leaking_ids.sort_u64()
+    leaking_ids.dedup()
+    [heap.index.objects.find(id) ?? hprof.NONE for id in leaking_ids]
+}
+
+/// Which rules apply to the instances of each class: the bit `i` stands for the rule `i`.
+priv struct ClassRules {
+    /// The names of the classes of each rule.
+    names: Vec<Vec<heap.Name>>
+    /// `UNKNOWN_RULES` for a class that nobody asked for yet.
+    known: Vec<u32>
+}
+
+/// Set when the parents of a class are not all known. Shark fails when it gets to the gap, which
+/// happens with the first rule that does not apply before it.
+const BROKEN_CLASS: u32 = 0x8000_0000
+
+const UNKNOWN_RULES: u32 = 0x4000_0000
+
+priv fn ClassRules.new(mut heap: heap.Heap, rules: [LeakRule]) -> ClassRules needs { std.sys.Fs } fails { heap.HeapError } {
+    ClassRules {
+        names: [[heap.name(class)? for class in rule.classes] for rule in rules]
+        known: Vec.filled(heap.index.classes.len(), UNKNOWN_RULES)
+    }
+}
+
+priv fn ClassRules.of(mut rules: ClassRules, heap: heap.Heap, class: u32) -> u32 {
+    let walked: Vec<u32> = []
+    let next: Option<u32> = .Some(class)
+    let found: u32 = 0
+    while next is .Some(current) {
+        if rules.known[current.to_u64()] != UNKNOWN_RULES {
+            found = rules.known[current.to_u64()]
+            break
+        }
+        walked.push(current)
+        next = heap.index.classes.parent(current)
+    }
+    // A class has its own rules and those of its parents.
+    while (try walked.pop()).ok() is .Some(current) {
+        found = rules.with_own(heap, current, found)
+        rules.known[current.to_u64()] = found
+    }
+    found
+}
+
+priv fn ClassRules.with_own(rules: ClassRules, heap: heap.Heap, class: u32, of_parent: u32) -> u32 {
+    let own = if heap.index.classes.lacks_parent(class) { BROKEN_CLASS } else { of_parent }
+    for i in 0..rules.names.len() {
+        for name in rules.names[i] {
+            match try heap.has_name(class, name) {
+                .Ok(is_match) => if is_match { own |= 1u32 << i.to_u32() }
+                // Shark does not get past a class without a name.
+                .Err(_) => return BROKEN_CLASS
+            }
+        }
+    }
+    own
+}
+
+/// Tells for single objects whether they are leaking.
+priv struct LeakFinder {
+    contexts: AndroidContexts
+    lifecycles: LifecycleStates
+    /// Read when the first service is met: without one, Shark does not look for them.
+    alive_services: Option<Vec<u64>>
+    rules: Vec<ResolvedRule>
+    keys: LeakKeys
+}
+
+/// A rule with its names looked up in the heap dump.
+@derive(Copy)
+priv struct ResolvedRule {
+    leaks_when: LeakSign
+    first_class: heap.Name
+    field: heap.FieldKey
+}
+
+priv struct LeakKeys {
+    view: heap.Name
+    decor_view: heap.Name
+    view_parent: heap.FieldKey
+    view_context: heap.FieldKey
+    view_attach_info: heap.FieldKey
+    view_attach_count: heap.FieldKey
+    editor_view: heap.FieldKey
+    manager_context: heap.FieldKey
+    outer_context: heap.FieldKey
+    fragment_lifecycle: heap.FieldKey
+    queue_quitting: heap.FieldKey
+    /// The misspelled name of the field in old Android versions.
+    queue_quiting: heap.FieldKey
+    window_root_view: heap.FieldKey
+    window_root_context: heap.FieldKey
+    toast_window: heap.FieldKey
+    toast_manager: heap.FieldKey
+    toast_view: heap.FieldKey
+}
+
+priv fn LeakFinder.new(mut heap: heap.Heap, rules: [LeakRule]) -> LeakFinder needs { std.sys.Fs } fails { heap.HeapError } {
+    LeakFinder {
+        contexts: AndroidContexts.new(mut heap)?
+        lifecycles: LifecycleStates.new(mut heap)?
+        alive_services: .None
+        rules: [
+            ResolvedRule {
+                leaks_when: rule.leaks_when
+                first_class: heap.name(rule.classes[0])?
+                field: heap.key(rule.classes[0], rule.field)?
+            } for rule in rules
+        ]
+        keys: LeakKeys {
+            view: heap.name("android.view.View")?
+            decor_view: heap.name("com.android.internal.policy.DecorView")?
+            view_parent: heap.key("android.view.View", "mParent")?
+            view_context: heap.key("android.view.View", "mContext")?
+            view_attach_info: heap.key("android.view.View", "mAttachInfo")?
+            view_attach_count: heap.key("android.view.View", "mWindowAttachCount")?
+            editor_view: heap.key("android.widget.Editor", "mTextView")?
+            manager_context: heap.key("android.app.ApplicationContextManager", "mContext")?
+            outer_context: heap.key("android.app.ContextImpl", "mOuterContext")?
+            fragment_lifecycle: heap.key("androidx.fragment.app.Fragment", "mLifecycleRegistry")?
+            queue_quitting: heap.key("android.os.MessageQueue", "mQuitting")?
+            queue_quiting: heap.key("android.os.MessageQueue", "mQuiting")?
+            window_root_view: heap.key("android.view.ViewRootImpl", "mView")?
+            window_root_context: heap.key("android.view.ViewRootImpl", "mContext")?
+            toast_window: heap.key("android.widget.Toast", "mTN")?
+            toast_manager: heap.key("android.widget.Toast$$TN", "mWM")?
+            toast_view: heap.key("android.widget.Toast$$TN", "mView")?
+        }
+    }
+}
+
+priv fn LeakFinder.is_leaking(mut finder: LeakFinder, mut heap: heap.Heap, instance: u32, applying: u32) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
+    let rest = applying
+    for i in 0..finder.rules.len() {
+        if rest == 0 {
+            break
+        }
+        let bit = 1u32 << i.to_u32()
+        if (rest & bit) != 0 {
+            if finder.has_sign(mut heap, instance, finder.rules[i])? {
+                return true
+            }
+            rest ^= bit
+        } else if (applying & BROKEN_CLASS) != 0 {
+            // No class has this name before the gap, so the walk over the parents fails there.
+            let _ = heap.is_instance_of(instance, finder.rules[i].first_class)?
+        }
+    }
+    false
+}
+
+/// Whether the instance shows the sign of a rule that applies to its class.
+priv fn LeakFinder.has_sign(mut finder: LeakFinder, mut heap: heap.Heap, instance: u32, rule: ResolvedRule) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
+    match rule.leaks_when {
+        .FieldIsTrue => heap.need_bool(instance, rule.field)?
+        .FieldIsNull => heap.need(instance, rule.field)?.is_null()
+        .IsUnusedRootView => finder.is_unused_root_view(mut heap, instance)?
+        .HasUnusedRootView => {
+            let .Some(field) = heap.get(instance, finder.keys.editor_view)? else { return false }
+            let .Some(view) = heap.target_instance(field)? else { return false }
+            heap.is_instance_of(view, finder.keys.view)? && finder.is_unused_root_view(mut heap, view)?
+        }
+        .IsDestroyedActivity => finder.contexts.is_destroyed_activity(mut heap, instance)?
+        .IsStoppedService => {
+            if finder.alive_services.is_none() {
+                finder.alive_services = .Some(alive_service_ids(mut heap)?)
+            }
+            let id = heap.id(instance)
+            if finder.alive_services is .Some(alive) { (try alive.binary_search(id)).is_err() } else { false }
+        }
+        .LeadsToDestroyedActivity => finder.contexts.leads_to_destroyed_activity(mut heap, instance)?
+        .HasContextWithDestroyedOuterContext => {
+            let context = heap.need_instance(instance, finder.keys.manager_context)?
+            let outer = heap.need_instance(context, finder.keys.outer_context)?
+            finder.contexts.is_destroyed_activity(mut heap, outer)?
+        }
+        .HasDestroyedOuterContext => {
+            let outer = heap.need_instance(instance, finder.keys.outer_context)?
+            finder.contexts.is_destroyed_activity(mut heap, outer)?
+        }
+        .HasDestroyedLifecycle => {
+            let field = heap.need(instance, finder.keys.fragment_lifecycle)?
+            let .Some(registry) = heap.target_instance(field)? else { return false }
+            let state = finder.lifecycles.name_of(mut heap, registry)?
+            heap.is_text(state, "DESTROYED")?
+        }
+        .IsQuittingQueue => {
+            let is_current = heap.get(instance, finder.keys.queue_quitting)?.is_some()
+            heap.need_bool(instance, if is_current { finder.keys.queue_quitting } else { finder.keys.queue_quiting })?
+        }
+        .IsUnusedWindowRoot => {
+            if heap.need(instance, finder.keys.window_root_view)?.is_null() {
+                return true
+            }
+            // The context is not there in old Android versions.
+            if heap.get(instance, finder.keys.window_root_context)?.is_none() {
+                return false
+            }
+            let context = heap.need_instance(instance, finder.keys.window_root_context)?
+            finder.contexts.leads_to_destroyed_activity(mut heap, context)?
+        }
+        .IsHiddenToast => {
+            // The manager is set when the toast is shown and stays. The view goes when it is hidden.
+            let window = heap.need_instance(instance, finder.keys.toast_window)?
+            heap.need(window, finder.keys.toast_manager)?.as_id().is_some() && heap.need(window, finder.keys.toast_view)?.is_null()
+        }
+    }
+}
+
+/// Whether a view without a parent view belongs to a destroyed activity or was taken out of its
+/// window. One view of a hierarchy is enough, so views inside another one do not count.
+priv fn LeakFinder.is_unused_root_view(mut finder: LeakFinder, mut heap: heap.Heap, view: u32) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
+    let parent = heap.target_instance(heap.need(view, finder.keys.view_parent)?)?
+    if parent is .Some(above) && heap.is_instance_of(above, finder.keys.view)? {
+        return false
+    }
+    let context = heap.need_instance(view, finder.keys.view_context)?
+    if finder.contexts.leads_to_destroyed_activity(mut heap, context)? {
+        return true
+    }
+    if !heap.need(view, finder.keys.view_attach_info)?.is_null() || heap.need_int(view, finder.keys.view_attach_count)? <= 0 {
+        return false
+    }
+    // Without any parent, only the root view of a window is surely out of use. Others can wait in a
+    // cache.
+    parent.is_some() || heap.has_name(heap.class_of(view)?, finder.keys.decor_view)?
+}

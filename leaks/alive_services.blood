@@ -1,0 +1,27 @@
+namespace leaks
+
+/// The ids of the services that Android has not stopped, in ascending order.
+pub fn alive_service_ids(mut heap: heap.Heap) -> Vec<u64> needs { std.sys.Fs } fails { heap.HeapError } {
+    let class_name = "android.app.ActivityThread"
+    let .Some(class) = heap.class_named(heap.name(class_name)?) else { fail .NoClassNamed(class_name) }
+    let class_id = heap.index.classes.id(class)
+    let field = "$class_name.sCurrentActivityThread"
+    let .Some(current) = heap.static_value(class, "sCurrentActivityThread")? else { fail .NoField { id: class_id, field } }
+    let .Some(thread) = heap.target_instance(current)? else {
+        fail .WrongField { id: class_id, field, expected: "a reference to an instance" }
+    }
+    let services = heap.need_instance(thread, heap.key(class_name, "mServices")?)?
+    let entries_key = heap.key("android.util.ArrayMap", "mArray")?
+    let .Some(entries) = heap.target_object_array(heap.need(services, entries_key)?)? else {
+        fail heap.wrong_field(services, entries_key, "a reference to an object array")
+    }
+    // Keys and values take turns. Shark also looks at the places after the last entry.
+    let ids: Vec<u64> = []
+    for i in 0..entries.len / 2 {
+        if heap.element(entries, 2 * i + 1)?.as_id() is .Some(id) {
+            ids.push(id)
+        }
+    }
+    ids.sort_u64()
+    ids
+}

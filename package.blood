@@ -2,5 +2,9 @@ Package {
     name: "hematoma"
     version: "0.1.0"
     entry: "hematoma.main"
-    deps: [Dep { name: "hprof", caps: [.Fs] }]
+    deps: [
+        Dep { name: "heap", caps: [.Fs] }
+        Dep { name: "hprof", caps: [.Fs] }
+        Dep { name: "leaks", caps: [.Fs] }
+    ]
 }

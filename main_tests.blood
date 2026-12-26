@@ -29,13 +29,39 @@ test "the summary counts objects and roots" {
     }
 }
 
+test "leaking objects are listed with their ids and classes" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("android.app.Fragment", "java.lang.Object", [("mFragmentManager", 2)])
+    for id in [0x9000_0010u64, 0x20] {
+        sample.instance_with_id(id, "android.app.Fragment", [])
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        sample.save("a.hprof")?
+        assert run(["leaking", "a.hprof"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Leaking objects: 2\n20 android.app.Fragment\n90000010 android.app.Fragment\n"
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+}
+
+test "an object that cannot be judged gives one line and exit code 1" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("android.app.ContextImpl", "java.lang.Object", [("mOuterContext", 2)])
+    sample.instance_with_id(0x20, "android.app.ContextImpl", [])
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        sample.save("a.hprof")?
+        assert run(["leaking", "a.hprof"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+        assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: a.hprof: field android.app.ContextImpl.mOuterContext of object 20 is not a reference to an instance\n"
+    }
+}
+
 test "wrong usage gives exit code 2" {
     let calls: Vec<Vec<str>> = [[], ["summary"], ["a.hprof"], ["leaks", "a.hprof"], ["summary", "a.hprof", "b.hprof"]]
     for args in calls {
         provide { std.sys.MemFs, std.sys.Stdio.Capture } {
             assert run(args) == 2
             assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
-            assert std.sys.Stdio.Capture.stderr_text()? == "usage: hematoma summary <file.hprof>\n"
+            assert std.sys.Stdio.Capture.stderr_text()? == "usage: hematoma summary|leaking <file.hprof>\n"
         }
     }
 }

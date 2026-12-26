@@ -1,4 +1,4 @@
 Workspace {
-    members: [".", "heap", "hprof"]
+    members: [".", "heap", "hprof", "leaks"]
     toolchain: "0.0.23"
 }

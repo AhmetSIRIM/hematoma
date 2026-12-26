@@ -1,0 +1,26 @@
+namespace leaks
+
+/// Reads the state of a `LifecycleRegistry` of AndroidX.
+@derive(Copy)
+pub struct LifecycleStates {
+    priv state: heap.FieldKey
+    /// What `state` was called while the class was written in Java.
+    priv java_state: heap.FieldKey
+    priv enum_name: heap.FieldKey
+}
+
+pub fn LifecycleStates.new(mut heap: heap.Heap) -> LifecycleStates needs { std.sys.Fs } fails { heap.HeapError } {
+    LifecycleStates {
+        state: heap.key("androidx.lifecycle.LifecycleRegistry", "state")?
+        java_state: heap.key("androidx.lifecycle.LifecycleRegistry", "mState")?
+        enum_name: heap.key("java.lang.Enum", "name")?
+    }
+}
+
+/// The name of the state, such as `RESUMED`.
+pub fn LifecycleStates.name_of(states: LifecycleStates, mut heap: heap.Heap, registry: u32) -> heap.JavaText needs { std.sys.Fs } fails { heap.HeapError } {
+    let field = if heap.get(registry, states.state)?.is_some() { states.state } else { states.java_state }
+    let state = heap.need_instance(registry, field)?
+    let .Some(name) = heap.text(heap.need(state, states.enum_name)?)? else { fail heap.wrong_field(state, states.enum_name, "a string") }
+    name
+}
