@@ -70,10 +70,8 @@ priv fn ComponentInspector.add_context_field(components: ComponentInspector, mut
     let .Some(context) = heap.target_instance(heap.value_in(instance, place)?)? else { return }
     let profile = profiles.of(heap, heap.class_of(context)?)
     if !profile.is_context {
-        if profile.is_broken {
-            // Fails when Shark meets the gap in its search for the class of contexts.
-            let _ = heap.is_instance_of(context, profiles.context)?
-        }
+        // Shark can meet a gap in its search for the class of contexts.
+        profiles.check(profile.search_failure)?
         return
     }
     let text = "${heap.field_name(place)?} instance of ${heap.class_name_of(context)?}"

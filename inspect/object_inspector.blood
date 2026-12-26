@@ -95,9 +95,7 @@ priv fn ObjectInspector.add_watch(inspector: ObjectInspector, mut heap: heap.Hea
 priv fn ObjectInspector.inspect_instance(mut inspector: ObjectInspector, mut heap: heap.Heap, instance: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     let class = heap.class_of(instance)?
     let profile = inspector.profiles.of(heap, class)
-    if profile.is_broken {
-        fail gap_above(heap, class)
-    }
+    inspector.profiles.check(profile.failure)?
     // Shark reads all fields of every instance.
     let _ = heap.values(instance, profile.values_len)?
     if inspector.anonymous.label(mut heap, class)? is .Some(text) {
@@ -107,14 +105,6 @@ priv fn ObjectInspector.inspect_instance(mut inspector: ObjectInspector, mut hea
     while rest != 0 {
         inspector.run(mut heap, instance, inspector.topics[rest.trailing_zeros()], mut findings)?
         rest &= rest - 1
-    }
-}
-
-/// The error for a class with a profile that is broken.
-priv fn gap_above(heap: heap.Heap, class: u32) -> heap.HeapError {
-    match try heap.places(class) {
-        .Err(why) => why.clone()
-        .Ok(_) => .NoName(heap.index.classes.id(class))
     }
 }
 
