@@ -24,6 +24,41 @@ fn context_sample(id_size: u64) -> heap.SampleHeap {
     sample
 }
 
+/// A text id that no text in the dump has.
+const NO_TEXT: u64 = 0x6666
+
+/// A class with ids of texts for its name and its fields, all of them references. For a dump with
+/// ids of 4 bytes.
+fn odd_class(mut sample: heap.SampleHeap, name: u64, parent: u64, fields: Vec<u64>) -> u64 {
+    let id = sample.next_id()
+    if name != NO_TEXT {
+        sample.dump.class_name(id, name)
+    }
+    sample.dump.open_segment(0x1c)
+    sample.dump.class_start(id, parent, 8)
+    sample.dump.bytes.push_u16_be(0)
+    sample.dump.bytes.push_u16_be(fields.len().to_u16())
+    for field in fields {
+        sample.dump.id(field)
+        sample.dump.bytes.push_byte(REFERENCE)
+    }
+    sample.dump.close_segment()
+    id
+}
+
+/// An instance of a class from `odd_class`, with these references as the values of its fields.
+fn odd_instance(mut sample: heap.SampleHeap, class: u64, values: Vec<u64>) -> u64 {
+    let id = sample.next_id()
+    let bytes = std.bytes.Bytes.new()
+    for value in values {
+        bytes.push_u32_be(value.to_u32())
+    }
+    sample.dump.open_segment(0x1c)
+    sample.dump.instance(id, class, bytes.view_of())
+    sample.dump.close_segment()
+    id
+}
+
 /// What the inspectors say about the object with this id: first the labels, then the reasons.
 fn said(sample: heap.SampleHeap, id: u64) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, heap.HeapError } {
     sample.save("a.hprof")?

@@ -153,6 +153,50 @@ test "a class with a gap above it fails for its instances only" {
     assert failure(sample, lost)?.contains("the parent of class")
 }
 
+test "a class or a field without a name fails for its instances" {
+    let sample = heap.SampleHeap.new(4)
+    let object = sample.class_id(OBJECT)
+    let nameless = odd_class(mut sample, NO_TEXT, object, [])
+    let of_nameless = odd_class(mut sample, sample.text("p.Child"), nameless, [])
+    let with_field = odd_class(mut sample, sample.text("p.Odd"), object, [NO_TEXT])
+    let of_with_field = odd_class(mut sample, sample.text("p.OddChild"), with_field, [])
+    let instances = [
+        odd_instance(mut sample, nameless, []), odd_instance(mut sample, of_nameless, [])
+        odd_instance(mut sample, with_field, [0]), odd_instance(mut sample, of_with_field, [0])
+    ]
+    for instance in instances {
+        assert failure(sample, instance)?.contains("has no name")
+    }
+}
+
+test "a field fails when Shark cannot tell whether it leads to a context" {
+    let sample = context_sample(4)
+    let object = sample.class_id(OBJECT)
+    let wrapper = sample.class_id(WRAPPER)
+    let _ = sample.class("p.Holder", OBJECT, [("held", REFERENCE)])
+    let nameless = odd_class(mut sample, NO_TEXT, wrapper, [])
+    for (class, value_count, reason) in [
+        (odd_class(mut sample, sample.text("p.Lost"), 0x9990, []), 0u64, "the parent of class")
+        (odd_class(mut sample, sample.text("p.OfNameless"), nameless, []), 1, "has no name")
+        // The names of the classes are enough, and this is no context.
+        (odd_class(mut sample, sample.text("p.Odd"), object, [NO_TEXT]), 1, "")
+    ] {
+        let held = odd_instance(mut sample, class, Vec.filled(value_count, 0u64))
+        let holder = sample.instance("p.Holder", [("held", held)])
+        let why = failure(sample, holder)?
+        assert why.contains(reason) && why.is_empty() == reason.is_empty()
+    }
+}
+
+test "an instance with fewer bytes than its fields need fails" {
+    let sample = heap.SampleHeap.new(4)
+    let class = sample.class("p.Main", OBJECT, [("size", INT)])
+    let short = odd_instance(mut sample, class, [])
+    let exact = odd_instance(mut sample, class, [7])
+    assert failure(sample, short)?.contains("shorter")
+    assert failure(sample, exact)?.is_empty()
+}
+
 test "more text about one object than fits in memory is refused" {
     let findings = FindingsDraft.new(0x1230)
     let text = "x".repeat(MAX_TEXT_LEN / 2)

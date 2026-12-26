@@ -64,8 +64,13 @@ test "a message knows how long before or after the dump it is due" {
     let _ = sample.class_with_statics("leakcanary.KeyedWeakReference", OBJECT, [], [("heapDumpUptimeMillis", LONG, 1000)])
     let late = sample.instance(MESSAGE, [("when", 1500)])
     let early = sample.instance(MESSAGE, [("when", 400)])
+    let now = sample.instance(MESSAGE, [("when", 1000)])
+    // The distance is the lowest number, which has no opposite.
+    let extreme = sample.instance(MESSAGE, [("when", 0x8000_0000_0000_03e8)])
     provide { std.sys.MemFs } {
         assert said(sample, late)?[1] == "Message.when = 1500 (500 ms after heap dump)"
         assert said(sample, early)?[1] == "Message.when = 400 (600 ms before heap dump)"
+        assert said(sample, now)?[1] == "Message.when = 1000 (0 ms before heap dump)"
+        assert said(sample, extreme)?[1] == "Message.when = -9223372036854774808 (-9223372036854775808 ms before heap dump)"
     }
 }

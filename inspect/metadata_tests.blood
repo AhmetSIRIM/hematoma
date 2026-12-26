@@ -81,6 +81,9 @@ test "the bytes of the heap grow with each object" {
         assert heap_total(sample)? == before + 8 + 24
         let _ = sample.primitive_array(INT, 2, b"\0\0\0\0\0\0\0\0")
         assert heap_total(sample)? == before + 8 + 24 + 8
+        // A class counts with the length of its record: 7 ids, 8 bytes, 3 counts and a constant.
+        let _ = sample.class("p.Main", OBJECT, [])
+        assert heap_total(sample)? == before + 8 + 24 + 8 + 77
     }
 }
 
@@ -92,6 +95,11 @@ fn heap_total(sample: heap.SampleHeap) -> i64 needs { std.sys.Fs } fails { std.s
 test "a dump that does not come from Android has no metadata" {
     let sample = heap.SampleHeap.new(4)
     assert refusal(sample)? == "class android.os.Build is not in the heap dump"
+    // Shark needs the build id too, although it does not print it.
+    let maker = sample.string("Google")
+    let _ = sample.class_with_statics(BUILD, OBJECT, [], [("MANUFACTURER", REFERENCE, maker)])
+    let _ = sample.class_with_statics(BUILD_VERSION, OBJECT, [], [("SDK_INT", INT, 34)])
+    assert refusal(sample)?.contains("android.os.Build.ID")
 }
 
 test "LeakCanary tells its version and which objects are gone in the meantime" {
@@ -137,6 +145,35 @@ test "bitmaps count with the native memory that is freed with them" {
         let lines = metadata(sample)?
         assert lines[10..].to_vec() == ["Bitmap count: 2", "Bitmap total bytes: 1120", "Large bitmap count: 1", "Large bitmap total bytes: 1020"]
     }
+}
+
+test "sizes of bitmaps wrap around, and without a display none is large" {
+    let sample = device_sample(4)
+    let _ = sample.class(BITMAP, OBJECT, [("mWidth", INT), ("mHeight", INT)])
+    let _ = sample.instance(BITMAP, [("mWidth", 100), ("mHeight", 100)])
+    let _ = sample.instance(BITMAP, [("mWidth", 0x1_0000), ("mHeight", 0x1_0000)])
+    provide { std.sys.MemFs } {
+        assert metadata(sample)?[12] == "Large bitmap count: 0"
+    }
+    let _ = sample.class(DISPLAY_METRICS, OBJECT, [("widthPixels", INT), ("heightPixels", INT)])
+    let _ = sample.instance(DISPLAY_METRICS, [("widthPixels", 10), ("heightPixels", 10)])
+    provide { std.sys.MemFs } {
+        assert metadata(sample)?[12] == "Large bitmap count: 1"
+    }
+}
+
+test "more names of databases than fit in memory are refused" {
+    let sample = device_sample(4)
+    let _ = sample.class("android.database.sqlite.SQLiteDatabaseConfiguration", OBJECT, [("label", REFERENCE)])
+    let _ = sample.class(DATABASE, OBJECT, [("mConfigurationLocked", REFERENCE), ("mConnectionPoolLocked", REFERENCE)])
+    let bytes = Vec.filled(MAX_TEXT_LEN / 2, 0x61u8)
+    let value = sample.primitive_array(8, bytes.len(), bytes.view_of())
+    let label = sample.instance("java.lang.String", [("value", value), ("count", 1)])
+    let config = sample.instance("android.database.sqlite.SQLiteDatabaseConfiguration", [("label", label)])
+    for _ in 0..3 {
+        let _ = sample.instance(DATABASE, [("mConfigurationLocked", config)])
+    }
+    assert refusal(sample)?.contains("too much text")
 }
 
 test "databases are listed by name, open or closed" {

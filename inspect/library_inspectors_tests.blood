@@ -29,7 +29,7 @@ test "a recomposer goes by its state" {
     let _ = sample.class("kotlinx.coroutines.flow.StateFlowImpl", OBJECT, [("_state", REFERENCE)])
     let _ = sample.class("androidx.compose.runtime.Recomposer", OBJECT, [("_state", REFERENCE)])
     let recomposers: Vec<u64> = []
-    for text in ["ShutDown", "Idle", "Inactive"] {
+    for text in ["ShutDown", "ShuttingDown", "Inactive", "InactivePendingWork", "PendingWork", "Idle", "Other"] {
         let name = sample.string(text)
         let state = sample.instance("java.lang.Enum", [("name", name)])
         let flow = sample.instance("kotlinx.coroutines.flow.StateFlowImpl", [("_state", state)])
@@ -37,8 +37,12 @@ test "a recomposer goes by its state" {
     }
     provide { std.sys.MemFs } {
         assert said(sample, recomposers[0])? == ["leaking: Recomposer is in state ShutDown"]
-        assert said(sample, recomposers[1])? == ["not leaking: Recomposer is in state Idle"]
+        assert said(sample, recomposers[1])? == ["leaking: Recomposer is in state ShuttingDown"]
         assert said(sample, recomposers[2])? == ["Recomposer is in state Inactive"]
+        assert said(sample, recomposers[3])? == ["Recomposer is in state InactivePendingWork"]
+        assert said(sample, recomposers[4])? == ["not leaking: Recomposer is in state PendingWork"]
+        assert said(sample, recomposers[5])? == ["not leaking: Recomposer is in state Idle"]
+        assert said(sample, recomposers[6])?.is_empty()
     }
 }
 
@@ -60,11 +64,14 @@ test "a composition goes by the field that its version has" {
     }
     let with_state = heap.SampleHeap.new(4)
     let _ = with_state.class(class, OBJECT, [("state", INT)])
-    let running = with_state.instance(class, [])
-    let gone = with_state.instance(class, [("state", 3)])
-    provide { std.sys.MemFs } {
-        assert said(with_state, running)? == ["not leaking: Composition running"]
-        assert said(with_state, gone)? == ["leaking: Composition disposed"]
+    for (state, line) in [
+        (0u64, "not leaking: Composition running"), (1, "Composition deactivated"), (2, "Composition inconsistent")
+        (3, "leaking: Composition disposed"), (4, "Composition state: 4")
+    ] {
+        let composition = with_state.instance(class, [("state", state)])
+        provide { std.sys.MemFs } {
+            assert said(with_state, composition)? == [line.clone()]
+        }
     }
 }
 
@@ -133,25 +140,13 @@ test "an animator with a list fails when a field of all lists has no name" {
         let sample = heap.SampleHeap.new(4)
         let elements = sample.text("elementData")
         let size = sample.text("size")
-        let nameless: u64 = 0x7777
         let names: Vec<u64> = match fields {
-            "before" => [nameless, elements, size]
-            "after" => [elements, size, nameless]
-            _ => [nameless, size]
+            "before" => [NO_TEXT, elements, size]
+            "after" => [elements, size, NO_TEXT]
+            _ => [NO_TEXT, size]
         }
-        let id = sample.next_id()
-        let class_name = sample.text(ARRAY_LIST)
-        sample.dump.class_name(id, class_name)
-        sample.dump.open_segment(0x1c)
         // The parent is missing too, which does no harm.
-        sample.dump.class_start(id, 0x9990, 8)
-        sample.dump.bytes.push_u16_be(0)
-        sample.dump.bytes.push_u16_be(names.len().to_u16())
-        for name in names {
-            sample.dump.id(name)
-            sample.dump.bytes.push_byte(INT)
-        }
-        sample.dump.close_segment()
+        let _ = odd_class(mut sample, sample.text(ARRAY_LIST), 0x9990, names)
         let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
         let other = sample.instance(OBJECT, [])
         let animator = sample.instance("android.animation.Animator", [("mListeners", other)])
@@ -180,31 +175,13 @@ test "only a list of the known class itself has listeners" {
 
 test "a field that a parent of the class of lists declares does not count" {
     let sample = heap.SampleHeap.new(4)
-    // The one that extends the other comes first, so it is the class of all lists.
-    let parent = sample.next_id()
-    let class = sample.next_id()
     let name = sample.text(ARRAY_LIST)
     let field = sample.text("elementData")
-    for id in [class, parent] {
-        sample.dump.class_name(id, name)
-        sample.dump.open_segment(0x1c)
-        sample.dump.class_start(id, if id == class { parent } else { 0 }, 8)
-        sample.dump.bytes.push_u16_be(0)
-        sample.dump.bytes.push_u16_be(if id == class { 0 } else { 1 })
-        if id == parent {
-            sample.dump.id(field)
-            sample.dump.bytes.push_byte(REFERENCE)
-        }
-        sample.dump.close_segment()
-    }
+    let parent = odd_class(mut sample, name, 0, [field])
+    let class = odd_class(mut sample, name, parent, [])
     let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
     let elements = sample.object_array(OBJECT, [])
-    let list = sample.next_id()
-    sample.dump.open_segment(0x1c)
-    let value = std.bytes.Bytes.new()
-    value.push_u32_be(elements.to_u32())
-    sample.dump.instance(list, class, value.view_of())
-    sample.dump.close_segment()
+    let list = odd_instance(mut sample, class, [elements])
     let animator = sample.instance("android.animation.Animator", [("mListeners", list)])
     provide { std.sys.MemFs } {
         // With the field it would fail, because there is no size.

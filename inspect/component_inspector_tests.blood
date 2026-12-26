@@ -14,13 +14,14 @@ test "an activity tells whether it is destroyed" {
 
 test "an activity of an old version does not tell" {
     let sample = heap.SampleHeap.new(4)
-    let _ = sample.class(WRAPPER, OBJECT, [("mBase", REFERENCE)])
+    let _ = sample.class("android.content.Context", OBJECT, [])
+    let _ = sample.class(WRAPPER, "android.content.Context", [("mBase", REFERENCE)])
     let _ = sample.class(ACTIVITY, WRAPPER, [])
     let activity = sample.instance(ACTIVITY, [])
     let wrapper = sample.instance(WRAPPER, [("mBase", activity)])
     provide { std.sys.MemFs } {
         assert said(sample, activity)?.is_empty()
-        assert said(sample, wrapper)?.is_empty()
+        assert said(sample, wrapper)? == ["mBase instance of android.app.Activity with mDestroyed = UNKNOWN"]
     }
 }
 

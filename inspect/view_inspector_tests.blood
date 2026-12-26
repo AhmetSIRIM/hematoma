@@ -20,6 +20,7 @@ test "a view tells whether it hangs in a window" {
         let root = sample.instance(DECOR_VIEW, [("mContext", context), ("mAttachInfo", info), ("mWindowAttachCount", 1)])
         let attached = sample.instance("p.Label", [("mContext", context), ("mParent", root), ("mAttachInfo", info), ("mWindowAttachCount", 2)])
         let detached = sample.instance("p.Label", [("mContext", context), ("mParent", root), ("mWindowAttachCount", 1)])
+        let waiting = sample.instance("p.Label", [("mContext", context), ("mParent", root)])
         let alone = sample.instance("p.Label", [("mContext", context)])
         provide { std.sys.MemFs } {
             assert said(sample, attached)? == [
@@ -42,6 +43,8 @@ test "a view tells whether it hangs in a window" {
                 "View.mWindowAttachCount = 0"
                 "mContext instance of p.App"
             ]
+            // Never attached to its window, so nothing is wrong yet.
+            assert !said(sample, waiting)?.any { line => line.contains("leaking") }
             // Shark does not see that this one is the root of a window.
             assert said(sample, root)?[0] == "View not part of a window view hierarchy"
         }
@@ -112,28 +115,45 @@ test "a long line of parents is no loop" {
     }
 }
 
-/// A view with the id 7, and LeakCanary's names for the ids 5 and 7.
-fn named_view(name_count: u64) -> (heap.SampleHeap, u64) {
-    let sample = view_sample(4)
-    let context = sample.instance("p.App", [])
-    let view = sample.instance("p.Label", [("mContext", context), ("mID", 7)])
-    let ids = sample.primitive_array(INT, 2, b"\0\0\0\x05\0\0\0\x07")
-    let texts = [sample.string("title"), sample.string("icon")]
-    let names = sample.object_array("java.lang.Object", [texts[i] for i in 0..name_count])
+/// Adds these ids and names of resources the way LeakCanary saves them.
+fn add_names(mut sample: heap.SampleHeap, ids: u64, names: Vec<u64>) {
     let holder = sample.next_id()
     let _ = sample.class_with_statics(RESOURCE_NAMES, OBJECT, [("resourceIds", REFERENCE), ("names", REFERENCE)], [("holderField", REFERENCE, holder)])
-    sample.instance_with_id(holder, RESOURCE_NAMES, [("resourceIds", ids), ("names", names)])
-    (sample, view)
+    let texts = sample.object_array(OBJECT, names)
+    sample.instance_with_id(holder, RESOURCE_NAMES, [("resourceIds", ids), ("names", texts)])
 }
 
 test "a view has the name of its resource when LeakCanary saved the names" {
-    let (sample, view) = named_view(2)
+    let sample = view_sample(4)
+    let ids = sample.primitive_array(INT, 4, b"\0\0\0\x05\0\0\0\x07\0\0\0\x09\0\0\0\x09")
+    add_names(mut sample, ids, [sample.string("title"), sample.string("icon"), sample.string("first"), sample.string("second")])
+    let context = sample.instance("p.App", [])
+    // Of names for the same id, Shark takes the one that its search meets first.
+    for (id, line) in [(5u64, "View.mID = R.id.title"), (7, "View.mID = R.id.icon"), (9, "View.mID = R.id.first"), (8, "View.mID = R.id.null")] {
+        let view = sample.instance("p.Label", [("mContext", context), ("mID", id)])
+        provide { std.sys.MemFs } {
+            assert said(sample, view)?.contains(line)
+        }
+    }
+    let without = sample.instance("p.Label", [("mContext", context), ("mID", 0xffff_ffff)])
     provide { std.sys.MemFs } {
-        assert said(sample, view)?.contains("View.mID = R.id.icon")
+        assert !said(sample, without)?.any { line => line.contains("mID") }
     }
 }
 
-test "names that do not fit the ids are refused" {
-    let (sample, view) = named_view(1)
-    assert failure(sample, view)?.contains("as long as the ids")
+test "damaged names of resources are refused for each view" {
+    for (damage, reason) in [("fewer names", "as long as the ids"), ("not a name", "an array of strings"), ("not an id", "an array of ints")] {
+        let sample = view_sample(4)
+        let context = sample.instance("p.App", [])
+        let name = sample.string("title")
+        let floats: u8 = 6
+        let ids = sample.primitive_array(if damage == "not an id" { floats } else { INT }, 2, b"\0\0\0\x05\0\0\0\x07")
+        add_names(mut sample, ids, match damage {
+            "fewer names" => [name]
+            "not a name" => [name, context]
+            _ => [name, name]
+        })
+        let view = sample.instance("p.Label", [("mContext", context), ("mID", 7)])
+        assert failure(sample, view)?.contains(reason)
+    }
 }
