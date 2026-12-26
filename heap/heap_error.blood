@@ -25,6 +25,10 @@ pub enum HeapError {
     ViewLoop { id: u64 }
     /// An object with more text to print than any real one has.
     TooMuchText { id: u64 }
+    /// An object in the table of a map that is no entry of a map.
+    NotAnEntry { id: u64 }
+    /// Following all references would take far too long.
+    TooTangled
 }
 
 impl std.Show for HeapError {
@@ -44,6 +48,8 @@ impl std.Show for HeapError {
             .WrongString(id) => s.push("the string ${hex(id)} has no usable text")
             .ViewLoop(id) => s.push("the parents of view ${hex(id)} lead back to it")
             .TooMuchText(id) => s.push("object ${hex(id)} has too much text to print")
+            .NotAnEntry(id) => s.push("object ${hex(id)} is in the table of a map, but it is not an entry")
+            .TooTangled => s.push("the objects refer to each other in too many ways to follow them all")
         }
     }
 }
