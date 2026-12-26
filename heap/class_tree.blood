@@ -67,7 +67,7 @@ priv fn class_tree(classes: hprof.ClassTable) -> ClassTree {
 }
 
 /// All classes, each of them after its parent.
-priv fn parents_first(classes: hprof.ClassTable) -> Vec<u32> {
+pub fn parents_first(classes: hprof.ClassTable) -> Vec<u32> {
     // How many classes there are from each one up to the last parent. 0 when not known yet.
     let depths = Vec.filled(classes.len(), 0u32)
     let walked: Vec<u32> = []

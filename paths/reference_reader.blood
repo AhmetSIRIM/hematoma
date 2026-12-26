@@ -34,7 +34,7 @@ pub struct ReferenceReader {
 /// but collections that share their entries can need far more. Shark follows them to the end.
 priv const MAX_STEPS: u64 = 4_294_967_296
 
-pub fn ReferenceReader.new(mut heap: heap.Heap, matchers: [ReferenceMatcher], build: AndroidBuild) -> ReferenceReader needs { std.sys.Fs } fails { heap.HeapError } {
+pub fn ReferenceReader.new(mut heap: heap.Heap, matchers: [ReferenceMatcher], build: AndroidBuild, parents_first: [u32]) -> ReferenceReader needs { std.sys.Fs } fails { heap.HeapError } {
     let skipped_statics: Vec<u32> = []
     for name in [r"$staticOverhead", r"$classOverhead", "<resolved_references>"] {
         if text_number(mut heap, name)? is .Some(number) {
@@ -42,8 +42,8 @@ pub fn ReferenceReader.new(mut heap: heap.Heap, matchers: [ReferenceMatcher], bu
         }
     }
     let active = ActiveMatchers.new(mut heap, matchers, build)?
-    let layouts = FieldLayouts.new(mut heap)?
-    let list = ReferenceList.read(mut heap, mut layouts, active)?
+    let layouts = FieldLayouts.new(mut heap, active, parents_first)?
+    let list = ReferenceList.read(mut heap, mut layouts)?
     ReferenceReader {
         matchers: active
         new_activities_matcher: new_activities_place(matchers)
@@ -178,16 +178,11 @@ priv fn ReferenceReader.read_statics<E>(reader: ReferenceReader, heap: heap.Heap
 
 /// Follows the fields of an instance one by one.
 priv fn ReferenceReader.read_fields<E>(mut reader: ReferenceReader, mut heap: heap.Heap, instance: u32, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
-    let layout = reader.layouts.of(heap, reader.matchers, heap.class_of(instance)?)?
-    if layout.count == 0 {
-        return
-    }
-    let len_at = heap.index.objects.position(instance) + 2 * heap.index.header.id_size + 4
+    let layout = reader.layouts.of(mut heap, instance, heap.class_of(instance)?)?
     let is_listed = reader.is_readable(instance)
-    if !is_listed && number_at(mut heap.file, len_at)? < layout.needed_len.to_u64() {
-        fail .ShortInstance(heap.id(instance))
-    }
-    for i in 0..layout.count.to_u64() {
+    // The list leaves out the nulls at the end.
+    let count = if is_listed { reader.list.end(instance) - reader.list.start(instance) } else { layout.count.to_u64() }
+    for i in 0..count {
         let field = reader.layouts.fields[layout.first.to_u64() + i]
         let entry = if is_listed { reader.list.entry(instance, i) } else { MISSING_ENTRY }
         if entry == NULL_ENTRY {
@@ -195,7 +190,11 @@ priv fn ReferenceReader.read_fields<E>(mut reader: ReferenceReader, mut heap: he
         }
         let target = Option<u32>.Some(entry)
         if entry == MISSING_ENTRY {
-            target = heap.target(heap.value_at(len_at + 4 + field.offset.to_u64(), .Reference)?)?
+            let value = heap.value_at(values_len_at(heap, instance) + 4 + field.offset.to_u64(), .Reference)?
+            if field.matcher == NAMELESS && !value.is_null() {
+                fail .NoName(heap.index.classes.id(field.declaring))
+            }
+            target = heap.target(value)?
         }
         if target is .Some(object) {
             follow(Reference {

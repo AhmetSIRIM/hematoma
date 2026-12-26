@@ -46,16 +46,16 @@ pub enum ReferenceKind {
 }
 
 /// Finds the paths to these objects. `build` says which of the known leaks can be in the dump.
-pub fn find_leak_paths(mut heap: heap.Heap, leaking: [u32], build: AndroidBuild) -> LeakPaths needs { std.sys.Fs } fails { heap.HeapError } {
+pub fn find_leak_paths(mut dump: heap.Heap, leaking: [u32], build: AndroidBuild) -> LeakPaths needs { std.sys.Fs } fails { heap.HeapError } {
     let matchers = reference_matchers()
-    let reader = ReferenceReader.new(mut heap, matchers, build)?
-    let roots = start_roots(mut heap, reader.matchers, reader.locals)?
-    let PathSearch { tree, came_from, found, .. } = PathSearch.run(mut heap, mut reader, roots, leaking)?
+    let reader = ReferenceReader.new(mut dump, matchers, build, heap.parents_first(dump.index.classes))?
+    let roots = start_roots(mut dump, reader.matchers, reader.locals)?
+    let PathSearch { tree, came_from, found, .. } = PathSearch.run(mut dump, mut reader, roots, leaking)?
     let path_tree = PathTree.new(tree, came_from, found)
     LeakPaths {
-        steps: path_steps(mut heap, mut reader, path_tree, roots)?
+        steps: path_steps(mut dump, mut reader, path_tree, roots)?
         ends: path_tree.ends_in_order()
-        unreachable: unreachable_objects(heap.index.objects, tree, leaking, found)
+        unreachable: unreachable_objects(dump.index.objects, tree, leaking, found)
         matchers
         tree
     }

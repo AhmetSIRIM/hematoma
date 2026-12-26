@@ -30,6 +30,20 @@ fn hold(mut sample: heap.SampleHeap, object: u64) {
     let _ = sample.class_with_statics("p.Holder", OBJECT, [], [("it", REFERENCE, object)])
 }
 
+/// Lets classes use this name for a field, although the dump does not hold it.
+fn lose_name(mut sample: heap.SampleHeap, name: str) {
+    sample.texts.push(name.clone())
+}
+
+/// An instance with these bytes for all values together.
+fn raw_instance(mut sample: heap.SampleHeap, class: str, values: [u8]) -> u64 {
+    let id = sample.next_id()
+    sample.dump.open_segment(0x1c)
+    sample.dump.instance(id, sample.class_id(class), values)
+    sample.dump.close_segment()
+    id
+}
+
 fn root(mut sample: heap.SampleHeap, tag: u8, id: u64, extra: u64) {
     sample.dump.open_segment(0x1c)
     sample.dump.root(tag, id, extra)

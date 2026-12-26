@@ -1,0 +1,95 @@
+namespace paths
+
+/// What each class has from the classes that it extends. It is worked out for a class from what is
+/// known about its parent, because a class can have thousands of parents.
+///
+/// `java.lang.Object` counts for nothing here, like in Shark.
+pub struct ClassLineages {
+    by_class: Vec<ClassLineage>
+    /// The matchers of all classes. A class without its own shares those of its parent.
+    matchers: Vec<FieldMatcher>
+}
+
+@derive(Copy)
+pub struct ClassLineage {
+    /// Bytes of the values of the class and all its parents.
+    values_len: u64
+    /// Bytes from the first value of an instance to the end of the last reference, or 0 when
+    /// there is none.
+    references_end: u64
+    /// The nearest one among the class and its parents that declares a reference, or `NONE`.
+    referring: u32
+    /// The nearest one without a name, or whose parent is not in the heap dump, or `NONE`.
+    gap: u32
+    first_matcher: u32
+    matcher_count: u32
+}
+
+/// `parents_first` holds all classes, each of them after its parent.
+pub fn ClassLineages.new(heap: heap.Heap, matchers: ActiveMatchers, parents_first: [u32], object_class: Option<u32>) -> ClassLineages {
+    let classes = heap.index.classes
+    let nothing = ClassLineage { values_len: 0, references_end: 0, referring: hprof.NONE, gap: hprof.NONE, first_matcher: 0, matcher_count: 0 }
+    let lineages = ClassLineages { by_class: Vec.filled(classes.len(), nothing), matchers: [] }
+    for class in parents_first {
+        if object_class == .Some(class) {
+            continue
+        }
+        let lineage = nothing
+        if classes.parent(class) is .Some(parent) {
+            lineage = lineages.of(parent)
+        }
+        if lineage.references_end > 0 {
+            lineage.references_end += classes.fields_len(class).to_u64()
+        }
+        let end: u64 = 0
+        for field in classes.fields(class) {
+            end += field.value_type.size(heap.index.header.id_size)
+            if field.value_type is .Reference {
+                lineage.referring = class
+                lineage.references_end = std.num.max(lineage.references_end, end)
+            }
+        }
+        lineage.values_len += end
+        if classes.lacks_parent(class) || classes.name(class).is_none() {
+            lineage.gap = class
+        }
+        if classes.name(class) is .Some(name) && matchers.instance_fields.get_view(name) is .Some(own) {
+            lineages.add_matchers(own.view_of(), mut lineage)
+        }
+        lineages.by_class[class.to_u64()] = lineage
+    }
+    lineages
+}
+
+@inline
+pub fn ClassLineages.of(lineages: ClassLineages, class: u32) -> ClassLineage {
+    lineages.by_class[class.to_u64()]
+}
+
+/// The matchers for the fields of an instance. A matcher counts for each field with its name, also
+/// for one that another class declares, and the one nearest to the class of the instance wins. An
+/// ignored field has the matcher `NONE`.
+pub fn ClassLineages.matchers_of(lineages: ClassLineages, class: u32) -> [FieldMatcher] {
+    let lineage = lineages.of(class)
+    lineages.matchers[lineage.first_matcher.to_u64()..(lineage.first_matcher + lineage.matcher_count).to_u64()]
+}
+
+/// Puts the matchers of a class before those of its parent.
+priv fn ClassLineages.add_matchers(mut lineages: ClassLineages, own: [FieldMatcher], mut lineage: ClassLineage) {
+    let inherited = lineage.first_matcher.to_u64()..(lineage.first_matcher + lineage.matcher_count).to_u64()
+    let first = lineages.matchers.len()
+    for matcher in own {
+        lineages.add_new(first, matcher)
+    }
+    for i in inherited {
+        lineages.add_new(first, lineages.matchers[i])
+    }
+    lineage.first_matcher = first.to_u32()
+    lineage.matcher_count = (lineages.matchers.len() - first).to_u32()
+}
+
+priv fn ClassLineages.add_new(mut lineages: ClassLineages, first: u64, matcher: FieldMatcher) {
+    if !lineages.matchers.view_of()[first..].any({ known => known.field == matcher.field }) {
+        lineages.matchers.push(matcher)
+    }
+}
