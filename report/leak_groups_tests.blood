@@ -65,3 +65,24 @@ test "a trace has the size of its largest leaking object, and sums wrap around" 
         assert groups.leaks[0].object_count == 2
     }
 }
+
+test "bytes and objects have their greatest number each for itself" {
+    let heavy = paths.RetainedSize { bytes: 9, exact_bytes: 9, count: 1 }
+    let many = paths.RetainedSize { bytes: 5, exact_bytes: 5, count: 7 }
+    let both = Option.Some(paths.RetainedSize { bytes: 9, exact_bytes: 9, count: 7 })
+    assert larger(.Some(heavy), .Some(many)) == both
+    assert larger(.Some(many), .Some(heavy)) == both
+}
+
+test "long names in signatures come to an end" {
+    let sample = app_sample()
+    let end = activity(mut sample, true, 0)
+    paths.hold(mut sample, sample.instance("p.Node", [("next", end)]))
+    let analysis = analyzed(sample)?
+    analysis.pool.added_len = MAX_REPORT_LEN
+    let is_too_long = try { let _ = LeakSignatures.new(analysis.steps, analysis.statuses, mut analysis.pool)?; false } catch {
+        ReportError.TooLong => true
+        _ => ?
+    }
+    assert is_too_long
+}

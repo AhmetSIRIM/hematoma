@@ -69,3 +69,18 @@ test "a leaking object without a reason of its own says what it is" {
     let plain = ObjectNotes { id: 0, kind: .Instance, class_name: 0, labels_from: 0, labels_to: 0, leaking: NO_TEXT, not_leaking: NO_TEXT }
     assert found.leaking_reason(plain, "This is the leaking object") == "This is the leaking object"
 }
+
+test "the nearest leaking object above gives the reason" {
+    let sample = app_sample()
+    let end = activity(mut sample, true, 0)
+    let node = sample.instance("p.Node", [("next", end)])
+    let pair = sample.instance("p.Pair", [("a", node)])
+    watch(mut sample, pair, "", false)
+    let first = chain(mut sample, ["watched"], pair)
+    assert statuses(mut sample, first)? == """
+leaking: $WATCHED
+leaking: Node↑ is leaking and $WATCHED
+leaking: Pair↑ is leaking
+leaking: $DESTROYED
+""".trim()
+}

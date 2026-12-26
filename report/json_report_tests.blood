@@ -112,3 +112,14 @@ test "all roots that lead to leaks have a name in the JSON" {
         "jniGlobal", "jniLocal", "javaFrame", "nativeStack", "stickyClass", "threadBlock", "monitorUsed", "threadObject", "jniMonitor",
     ]
 }
+
+test "a leak has all its traces, and its numbers are their sums" {
+    let sample = app_sample()
+    let small = activity(mut sample, true, 0)
+    let large = activity(mut sample, true, sample.instance("p.Node", []))
+    paths.hold(mut sample, sample.object_array("java.lang.Object[]", [small, large]))
+    let text = json_of(sample)?
+    assert text.contains("\"retainedBytes\":24,\"retainedObjectCount\":3,\"traces\":[{\"gcRoot\"")
+    assert text.contains("\"retainedBytes\":8,\"retainedObjectCount\":1,\"steps\":[")
+    assert text.contains("\"retainedBytes\":16,\"retainedObjectCount\":2,\"steps\":[")
+}
