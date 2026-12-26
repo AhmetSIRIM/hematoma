@@ -96,6 +96,29 @@ pub fn IdColumn.len(ids: IdColumn) -> u64 {
     ids.narrow.len() + ids.wide.len()
 }
 
+/// Replaces the id at `i` with the one that `key_at` gives `key` for.
+@inline
+fn IdColumn.set_key(mut ids: IdColumn, i: u64, key: u64) {
+    if ids.is_wide { ids.wide[i] = key } else { ids.narrow[i] = key.to_u32() }
+}
+
+/// Replaces each id with the number that `number_of` gives for its place and the id. Uses the
+/// memory of the ids again when they have 4 bytes.
+fn IdColumn.into_numbers(move ids: IdColumn, number_of: (u64, u64) -> u32) -> Vec<u32> {
+    if ids.is_wide {
+        let numbers = Vec.with_capacity<u32>(ids.len())
+        for i in 0..ids.len() {
+            numbers.push(number_of(i, ids.at(i)))
+        }
+        return numbers
+    }
+    for i in 0..ids.len() {
+        ids.narrow[i] = number_of(i, ids.at(i))
+    }
+    let IdColumn { narrow, .. } = move ids
+    narrow
+}
+
 /// The places of the ids, from the lowest id to the highest. Equal ids keep their order.
 pub fn IdColumn.sorted_places(ids: IdColumn) -> Vec<u32> {
     // Sorting numbers that hold half an id and a place is much faster than comparing ids.

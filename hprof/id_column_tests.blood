@@ -78,6 +78,13 @@ test "a lookup in ids of 4 bytes does not mistake an id that does not fit for on
     }
 }
 
+test "numbers take the place of the ids" {
+    for ids in [near_ids(1000), mixed_ids(8)] {
+        let numbers = column_of(ids, 8).into_numbers() { i, id => i.to_u32() ^ (id % 1000).to_u32() }
+        assert numbers == [i.to_u32() ^ (ids[i] % 1000).to_u32() for i in 0..ids.len()]
+    }
+}
+
 test "ids sort as signed numbers, and equal ones keep their order" {
     for id_size in [4u64, 8] {
         let ids = mixed_ids(id_size)
