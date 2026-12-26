@@ -35,8 +35,8 @@ pub fn find_leaking_objects(mut heap: heap.Heap) -> Vec<u32> needs { std.sys.Fs 
 
 /// Which rules apply to the instances of each class: the bit `i` stands for the rule `i`.
 priv struct ClassRules {
-    /// The name of the class of each rule.
-    names: Vec<heap.Name>
+    /// The names of the classes of each rule.
+    names: Vec<Vec<heap.Name>>
     /// `UNKNOWN_RULES` for a class that nobody asked for yet.
     known: Vec<u32>
 }
@@ -49,7 +49,7 @@ const UNKNOWN_RULES: u32 = 0x4000_0000
 
 priv fn ClassRules.new(mut heap: heap.Heap, rules: [LeakRule]) -> ClassRules needs { std.sys.Fs } fails { heap.HeapError } {
     ClassRules {
-        names: [heap.name(rule.class)? for rule in rules]
+        names: [[heap.name(class)? for class in rule.classes] for rule in rules]
         known: Vec.filled(heap.index.classes.len(), UNKNOWN_RULES)
     }
 }
@@ -77,10 +77,12 @@ priv fn ClassRules.of(mut rules: ClassRules, heap: heap.Heap, class: u32) -> u32
 priv fn ClassRules.with_own(rules: ClassRules, heap: heap.Heap, class: u32, of_parent: u32) -> u32 {
     let own = if heap.index.classes.lacks_parent(class) { BROKEN_CLASS } else { of_parent }
     for i in 0..rules.names.len() {
-        match try heap.has_name(class, rules.names[i]) {
-            .Ok(is_match) => if is_match { own |= 1u32 << i.to_u32() }
-            // Shark does not get past a class without a name.
-            .Err(_) => return BROKEN_CLASS
+        for name in rules.names[i] {
+            match try heap.has_name(class, name) {
+                .Ok(is_match) => if is_match { own |= 1u32 << i.to_u32() }
+                // Shark does not get past a class without a name.
+                .Err(_) => return BROKEN_CLASS
+            }
         }
     }
     own
@@ -100,7 +102,7 @@ priv struct LeakFinder {
 @derive(Copy)
 priv struct ResolvedRule {
     leaks_when: LeakSign
-    class: heap.Name
+    first_class: heap.Name
     field: heap.FieldKey
 }
 
@@ -133,8 +135,8 @@ priv fn LeakFinder.new(mut heap: heap.Heap, rules: [LeakRule]) -> LeakFinder nee
         rules: [
             ResolvedRule {
                 leaks_when: rule.leaks_when
-                class: heap.name(rule.class)?
-                field: heap.key(rule.class, rule.field)?
+                first_class: heap.name(rule.classes[0])?
+                field: heap.key(rule.classes[0], rule.field)?
             } for rule in rules
         ]
         keys: LeakKeys {
@@ -173,7 +175,7 @@ priv fn LeakFinder.is_leaking(mut finder: LeakFinder, mut heap: heap.Heap, insta
             rest ^= bit
         } else if (applying & BROKEN_CLASS) != 0 {
             // No class has this name before the gap, so the walk over the parents fails there.
-            let _ = heap.is_instance_of(instance, finder.rules[i].class)?
+            let _ = heap.is_instance_of(instance, finder.rules[i].first_class)?
         }
     }
     false
