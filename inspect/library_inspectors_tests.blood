@@ -136,14 +136,15 @@ test "an animator of a property prints how it runs" {
 
 test "an animator with a list fails when a field of all lists has no name" {
     // Shark asks the fields for their names in order, and stops at the one that it looks for.
-    for (fields, fails) in [("before", true), ("after", false), ("alone", true)] {
+    for (fields, fails) in [("before", true), ("after", false), ("alone", true), ("nowhere", false)] {
         let sample = heap.SampleHeap.new(4)
         let elements = sample.text("elementData")
         let size = sample.text("size")
         let names: Vec<u64> = match fields {
             "before" => [NO_TEXT, elements, size]
             "after" => [elements, size, NO_TEXT]
-            _ => [NO_TEXT, size]
+            "alone" => [NO_TEXT, size]
+            _ => [size]
         }
         // The parent is missing too, which does no harm.
         let _ = odd_class(mut sample, sample.text(ARRAY_LIST), 0x9990, names)

@@ -125,11 +125,11 @@ fn add_names(mut sample: heap.SampleHeap, ids: u64, names: Vec<u64>) {
 
 test "a view has the name of its resource when LeakCanary saved the names" {
     let sample = view_sample(4)
-    let ids = sample.primitive_array(INT, 4, b"\0\0\0\x05\0\0\0\x07\0\0\0\x09\0\0\0\x09")
-    add_names(mut sample, ids, [sample.string("title"), sample.string("icon"), sample.string("first"), sample.string("second")])
+    let ids = sample.primitive_array(INT, 4, b"\0\0\0\x05\0\0\0\x07\0\0\0\x07\0\0\0\x09")
+    add_names(mut sample, ids, [sample.string("title"), sample.string("first"), sample.string("second"), sample.string("icon")])
     let context = sample.instance("p.App", [])
     // Of names for the same id, Shark takes the one that its search meets first.
-    for (id, line) in [(5u64, "View.mID = R.id.title"), (7, "View.mID = R.id.icon"), (9, "View.mID = R.id.first"), (8, "View.mID = R.id.null")] {
+    for (id, line) in [(5u64, "View.mID = R.id.title"), (7, "View.mID = R.id.first"), (9, "View.mID = R.id.icon"), (8, "View.mID = R.id.null")] {
         let view = sample.instance("p.Label", [("mContext", context), ("mID", id)])
         provide { std.sys.MemFs } {
             assert said(sample, view)?.contains(line)

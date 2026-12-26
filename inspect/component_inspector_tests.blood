@@ -64,7 +64,7 @@ test "fields that lead to a context are named with what it wraps" {
     let around_app = sample.instance(WRAPPER, [("mBase", app)])
     let base = sample.instance(CONTEXT_IMPL, [("mOuterContext", app)])
     let first = sample.instance("p.Holder", [("size", 7), ("near", around_app), ("count", 9), ("direct", dead), ("wrapped", around_dead), ("other", base)])
-    let second = sample.instance("p.Holder", [("direct", app)])
+    let second = sample.instance("p.Holder", [("direct", app), ("other", app)])
     provide { std.sys.MemFs } {
         assert said(sample, first)? == [
             "direct instance of p.Main with mDestroyed = true"
@@ -72,7 +72,20 @@ test "fields that lead to a context are named with what it wraps" {
             "other instance of android.app.ContextImpl"
             "near instance of android.content.ContextWrapper, wrapping p.App"
         ]
-        assert said(sample, second)? == ["direct instance of p.App"]
+        assert said(sample, second)? == ["direct instance of p.App", "other instance of p.App"]
+    }
+}
+
+test "fields with the same name each say what they lead to" {
+    let sample = context_sample(4)
+    let object = sample.class_id(OBJECT)
+    let name = sample.text("held")
+    let class = odd_class(mut sample, sample.text("p.Holder"), object, [name, name, name])
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    let alive = sample.instance("p.Main", [])
+    let holder = odd_instance(mut sample, class, [dead, alive, dead])
+    provide { std.sys.MemFs } {
+        assert said(sample, holder)? == ["held instance of p.Main with mDestroyed = true", "held instance of p.Main with mDestroyed = false"]
     }
 }
 

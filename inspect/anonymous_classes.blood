@@ -133,7 +133,7 @@ priv fn AnonymousClasses.extends_exactly(mut classes: AnonymousClasses, mut heap
     let .Some(table) = classes.table(mut heap, interface)? else { return parents.is_empty() }
     let place = classes.interfaces(mut heap, table)?
     let .Some(listed) = classes.known_tables[place].interfaces else { return parents.is_empty() }
-    listed.len() == parents.len() && listed.view_of() == parents
+    listed.view_of() == parents
 }
 
 /// The array with the interfaces of a class, or `None` when the heap dump does not have it.
