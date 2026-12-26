@@ -30,6 +30,7 @@ pub enum EntryName {
     Key
     /// An element of a set, also with the same name for all.
     Element
-    /// The value of a map with this key.
-    ValueOf { key: Option<u32> }
+    /// The value of a map with the key that has this id, or 0 for null. A weak map can hold a key
+    /// that is not in the heap dump, which Shark notices only when it names the value.
+    ValueOf { key: u64 }
 }

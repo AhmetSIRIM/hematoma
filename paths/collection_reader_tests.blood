@@ -109,8 +109,8 @@ test "the concurrent map has fields with other names" {
     assert path_from_holder(sample, leak)? == "it -> java.util.concurrent.ConcurrentHashMap[\"k\"]"
 }
 
-/// The leaking object is a value in a weak map with this key.
-fn weak_map_path(key_kind: str) -> str fails { std.sys.IoError, heap.HeapError } {
+/// A dump with a value in a weak map, and the id of the value.
+fn weak_map(key_kind: str) -> (heap.SampleHeap, u64) {
     let sample = phone_sample(4)
     let null_key = item(mut sample)
     let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
@@ -121,12 +121,29 @@ fn weak_map_path(key_kind: str) -> str fails { std.sys.IoError, heap.HeapError }
     let key = match key_kind {
         "text" => sample.string("k")
         "null" => null_key
+        "lost" => 0x7777
         _ => 0
     }
     let entry = sample.instance(WEAK_ENTRY, [("referent", key), ("value", leak)])
     let table = sample.object_array(ARRAY, [entry])
     hold(mut sample, sample.instance("java.util.WeakHashMap", [("table", table)]))
+    (move sample, leak)
+}
+
+/// The leaking object is a value in a weak map with this key.
+fn weak_map_path(key_kind: str) -> str fails { std.sys.IoError, heap.HeapError } {
+    let (sample, leak) = weak_map(key_kind)
     path_from_holder(sample, leak)?
+}
+
+test "the key of a weak map can be missing until its value is named" {
+    let (sample, leak) = weak_map("lost")
+    assert failure(sample)? == ""
+    let named = try { path_from_holder(sample, leak)? } catch {
+        heap.HeapError.NoObject(id) => "no object ${heap.hex(id)}"
+        _ => ?
+    }
+    assert named == "no object 7777"
 }
 
 test "a weak map leads to its values as long as their key is there" {

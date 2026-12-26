@@ -86,8 +86,8 @@ priv fn EntryName.read(name: EntryName, mut heap: heap.Heap) -> str needs { std.
         .Index(i) => "$i"
         .Key => "key()"
         .Element => "element()"
-        .ValueOf(.None) => "null"
-        .ValueOf(.Some(key)) => {
+        .ValueOf(id) => {
+            let .Some(key) = heap.target(heap.Value { bits: id, value_type: .Reference })? else { return "null" }
             if heap.index.objects.kind(key) is .Instance {
                 if heap.text_of(key)? is .Some(text) {
                     return "\"${heap.read_text(text)?}\""

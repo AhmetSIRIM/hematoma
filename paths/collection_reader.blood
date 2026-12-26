@@ -181,7 +181,7 @@ pub fn ReferenceReader.read_virtual<E>(mut reader: ReferenceReader, mut heap: he
                     // A key that is gone makes Shark skip the value.
                     if is_null || !key.is_null() {
                         if reader.target_of(mut heap, found, value)? is .Some(element) {
-                            follow(entry(element, class, .ValueOf(if is_null { .None } else { heap.target(key)? })))?
+                            follow(entry(element, class, .ValueOf(if is_null { 0 } else { key.bits })))?
                         }
                     }
                     node = reader.next_of(mut heap, found, next, mut watch)?
@@ -202,7 +202,7 @@ priv fn ReferenceReader.read_entry<E>(mut reader: ReferenceReader, mut heap: hea
         follow(entry(object, class, .Key))?
     }
     if reader.target_of(mut heap, node, value)? is .Some(object) {
-        follow(entry(object, class, .ValueOf(found_key)))?
+        follow(entry(object, class, .ValueOf(if found_key is .Some(found) { heap.id(found) } else { 0 })))?
     }
 }
 
