@@ -158,17 +158,19 @@ public class LabelOracle {
     return classes.stream().map(HeapClass::getObjectId).toList();
   }
 
-  private static boolean hasName(HeapClass type) {
+  /**
+   * Null when the heap dump does not tell them, or when one of them is not a class with a name.
+   * Shark does not look for them, so whatever is wrong with them must not count as its failure.
+   */
+  private static List<HeapClass> interfaces(HeapClass type) {
     try {
-      type.getName();
-      return true;
+      return readInterfaces(type);
     } catch (RuntimeException why) {
-      return false;
+      return null;
     }
   }
 
-  /** Null when the heap dump does not tell them, or when one of them is not a class with a name. */
-  private static List<HeapClass> interfaces(HeapClass type) {
+  private static List<HeapClass> readInterfaces(HeapClass type) {
     HeapField field = type.readStaticField("$class$ifTable");
     if (field == null || !field.getValue().isNonNullReference()) {
       return null;
@@ -185,9 +187,11 @@ public class LabelOracle {
       // The methods of each interface follow it.
       if (i % 2 == 0) {
         HeapObject element = value.getAsObject();
-        if (!(element instanceof HeapClass) || !hasName((HeapClass) element)) {
+        if (!(element instanceof HeapClass)) {
           return null;
         }
+        // Fails when the class has no name.
+        ((HeapClass) element).getName();
         found.add((HeapClass) element);
       }
     }
