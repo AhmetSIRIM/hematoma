@@ -1,7 +1,8 @@
 # The JSON of `hematoma analyze --json`
 
-One object on one line, in ASCII. All fields below are always there; one that has no value is `null`.
-`formatVersion` goes up when a field changes its meaning or goes away. New fields can come at any time.
+One object on one line, in ASCII. All fields below are always there, except where a table says otherwise; one that has
+no value is `null`. `formatVersion` goes up when a field changes its meaning or goes away. New fields can come at any
+time.
 
 | Field | Value |
 |---|---|
