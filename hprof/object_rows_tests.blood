@@ -59,6 +59,16 @@ test "rows that differ only in the lowest or the highest bit sort" {
     }
 }
 
+test "two rows sort whether or not the distance of their ids fits in the copy" {
+    // One less than 2^48 is the largest distance that fits in the copy.
+    for distance in [(1u64 << 48) - 1, 1u64 << 48, (1u64 << 48) + 1] {
+        let ids = [distance, 0]
+        let rows = rows_of(ids, 8)
+        rows.sort(0, 2, .Id)
+        check_sorted_by_id(rows, ids)
+    }
+}
+
 test "many rows with the same id sort by kind and place" {
     let ids = Vec.filled(MANY_ROWS, 9u64)
     let rows = rows_of(ids, 4)
