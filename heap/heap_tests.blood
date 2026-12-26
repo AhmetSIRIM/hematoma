@@ -229,3 +229,82 @@ test "the names of a desktop JVM are turned into those of Android" {
         assert heap.class_named(dotted).is_none()
     }
 }
+
+/// Adds classes that extend each other, without names of their own. The first extends `parent`.
+fn add_chain(mut sample: SampleHeap, first_id: u64, len: u64, parent: u64) {
+    sample.dump.text(800, "p.Link")
+    for i in 0..len {
+        sample.dump.class_name(first_id + i, 800)
+    }
+    sample.dump.open_segment(0x1c)
+    for i in 0..len {
+        sample.dump.plain_class(first_id + i, if i == 0 { parent } else { first_id + i - 1 })
+    }
+    sample.dump.close_segment()
+}
+
+test "many classes at the end of a long chain are looked up in little time" {
+    let sample = SampleHeap.new(4)
+    let base = sample.class("p.Base", "java.lang.Object", [("size", INT)])
+    add_chain(mut sample, 0x100_000, 9_000, base)
+    let last = 0x100_000u64 + 8_999
+    sample.dump.text(801, "p.Leaf")
+    for i in 0..30_000u64 {
+        sample.dump.class_name(0x200_000 + i, 801)
+    }
+    sample.dump.open_segment(0x1c)
+    for i in 0..30_000u64 {
+        sample.dump.plain_class(0x200_000 + i, last)
+    }
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let size = heap.key("p.Base", "size")?
+        let gone = heap.key("p.Base", "gone")?
+        let name = heap.name("p.Base")?
+        let string = heap.name("java.lang.String")?
+        for i in 0..30_000u64 {
+            let class = heap.index.classes.find(0x200_000 + i) ?? hprof.NONE
+            assert heap.place(class, size)?.is_some()
+            assert heap.place(class, gone)?.is_none()
+            assert heap.is_a(class, name)?
+            assert !heap.is_a(class, string)?
+        }
+    }
+}
+
+test "a class whose fields need more room than the file has is refused" {
+    let sample = SampleHeap.new(4)
+    let last = 0x100_001u64
+    sample.dump.text(800, "p.Big")
+    sample.dump.text(801, "a")
+    sample.dump.text(802, "last")
+    sample.dump.class_name(last - 1, 800)
+    sample.dump.class_name(last, 800)
+    sample.dump.open_segment(0x1c)
+    for id in [last - 1, last] {
+        sample.dump.class_start(id, if id == last { last - 1 } else { 0 }, 8)
+        sample.dump.bytes.push_u16_be(0)
+        sample.dump.bytes.push_u16_be(40_000)
+        // A long takes fewer bytes here than in an instance.
+        for i in 0..40_000u64 {
+            sample.dump.id(if i == 39_999 { 802 } else { 801 })
+            sample.dump.bytes.push_byte(LONG)
+        }
+    }
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let class = heap.index.classes.find(last) ?? hprof.NONE
+        let near = heap.key("p.Big", "a")?
+        let gone = heap.key("p.Gone", "a")?
+        let expected = "the fields of class 100001 need more bytes than the file has"
+        assert heap.place(class, near)?.is_some()
+        assert message_of(try heap.place(class, gone)) == expected
+        assert message_of(try heap.places(class)) == expected
+    }
+}

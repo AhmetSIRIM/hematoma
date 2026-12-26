@@ -2,7 +2,7 @@ namespace heap
 
 /// The name of a class, looked up once and then compared as a number. A name that is not in the
 /// heap dump can be looked up too; no class has it.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub struct Name {
     /// The index of the text with dots between the packages, or `NONE`.
     priv dotted: u32
@@ -43,19 +43,39 @@ pub fn Heap.parent(heap: Heap, class: u32) -> Option<u32> fails { HeapError } {
     parent
 }
 
+/// After this many steps, a walk over the parents looks for an answer that an earlier walk kept.
+/// Real chains are shorter, and looking costs more than such a walk.
+const STEPS_WITHOUT_LOOKING: u64 = 32
+
 /// Whether the class or one of its parents has the name.
-pub fn Heap.is_a(heap: Heap, class: u32, name: Name) -> bool fails { HeapError } {
+pub fn Heap.is_a(mut heap: Heap, class: u32, name: Name) -> bool fails { HeapError } {
     let next: Option<u32> = .Some(class)
+    let walked: Vec<u32> = []
+    let steps: u64 = 0
+    let is_found = false
     while next is .Some(current) {
+        if steps >= STEPS_WITHOUT_LOOKING {
+            if heap.known_kinships.get_cloned((current, name)) is .Some(known) {
+                is_found = known
+                break
+            }
+            walked.push(current)
+        }
         if heap.has_name(current, name)? {
-            return true
+            is_found = true
+            break
         }
         next = heap.parent(current)?
+        steps += 1
     }
-    false
+    for passed in walked {
+        heap.known_kinships.insert((passed, name), is_found)
+    }
+    is_found
 }
 
 /// Whether the class of the instance or one of its parents has the name.
-pub fn Heap.is_instance_of(heap: Heap, object: u32, name: Name) -> bool fails { HeapError } {
-    heap.is_a(heap.class_of(object)?, name)?
+pub fn Heap.is_instance_of(mut heap: Heap, object: u32, name: Name) -> bool fails { HeapError } {
+    let class = heap.class_of(object)?
+    heap.is_a(class, name)?
 }

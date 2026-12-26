@@ -27,7 +27,7 @@ pub struct FieldPlace {
     pub value_type: hprof.ValueType
 }
 
-/// The answer to a lookup, kept for the next one.
+/// The answer to a lookup. All of them are kept, and the last ones also where a look is quicker.
 @derive(Copy)
 priv struct KnownPlace {
     class: u32
@@ -81,41 +81,87 @@ priv fn Heap.known_place(mut heap: Heap, class: u32, key: FieldKey) -> KnownPlac
     found
 }
 
-priv fn Heap.find_place(heap: Heap, class: u32, key: FieldKey) -> KnownPlace fails { HeapError } {
-    let wanted = heap.keys[key.index.to_u64()]
-    let offset: u32 = 0
+/// Works out the place for the class and, on the way, for its parents. Each of them is done once, so
+/// a long chain of parents under many classes costs little.
+priv fn Heap.find_place(mut heap: Heap, class: u32, key: FieldKey) -> KnownPlace fails { HeapError } {
+    let walked: Vec<u32> = []
     let next: Option<u32> = .Some(class)
-    while next is .Some(declaring) {
-        let fields = heap.index.classes.fields(declaring)
-        let is_wanted = !fields.is_empty() && heap.has_name(declaring, wanted.declaring)?
-        for field in fields {
-            if field.name == hprof.NONE {
-                fail .NoName(heap.index.classes.id(declaring))
-            }
-            let end = offset + field.value_type.size(heap.index.header.id_size).to_u32()
-            if is_wanted && field.name == wanted.field {
-                let place = FieldPlace { declaring, name: field.name, offset, value_type: field.value_type }
-                return KnownPlace { class, key: key.index, place: .Some(place), needed_len: end }
-            }
-            offset = end
+    let found = KnownPlace { class: hprof.NONE, key: key.index, place: .None, needed_len: 0 }
+    while next is .Some(current) {
+        if heap.places_by_class.get_cloned((current, key.index)) is .Some(known) {
+            found = known
+            break
         }
-        next = heap.parent(declaring)?
+        if heap.place_in_class(current, key)? is .Some(own) {
+            found = own
+            heap.places_by_class.insert((current, key.index), own)
+            break
+        }
+        walked.push(current)
+        next = heap.parent(current)?
     }
-    KnownPlace { class, key: key.index, place: .None, needed_len: offset }
+    while (try walked.pop()).ok() is .Some(child) {
+        found = heap.below_fields_of(child, found)?
+        heap.places_by_class.insert((child, key.index), found)
+    }
+    found
+}
+
+/// Where the class itself declares the field, or `None` when it does not.
+priv fn Heap.place_in_class(heap: Heap, class: u32, key: FieldKey) -> Option<KnownPlace> fails { HeapError } {
+    let wanted = heap.keys[key.index.to_u64()]
+    let fields = heap.index.classes.fields(class)
+    let is_wanted = !fields.is_empty() && heap.has_name(class, wanted.declaring)?
+    let offset: u64 = 0
+    for field in fields {
+        if field.name == hprof.NONE {
+            fail .NoName(heap.index.classes.id(class))
+        }
+        let end = heap.end_of_field(class, offset, field.value_type)?
+        if is_wanted && field.name == wanted.field {
+            let place = FieldPlace { declaring: class, name: field.name, offset: offset.to_u32(), value_type: field.value_type }
+            return .Some(KnownPlace { class, key: key.index, place: .Some(place), needed_len: end.to_u32() })
+        }
+        offset = end
+    }
+    .None
+}
+
+/// The place in the instances of `child`, whose own fields come before those of its parent.
+priv fn Heap.below_fields_of(heap: Heap, child: u32, in_parent: KnownPlace) -> KnownPlace fails { HeapError } {
+    let own_len = heap.index.classes.fields_len(child)
+    let needed_len = own_len.to_u64() + in_parent.needed_len.to_u64()
+    if needed_len > heap.file.len {
+        fail .FieldsTooLong(heap.index.classes.id(child))
+    }
+    let place: Option<FieldPlace> = if in_parent.place is .Some(place) { .Some(FieldPlace { offset: place.offset + own_len, ..place }) } else { .None }
+    KnownPlace { class: child, place, needed_len: needed_len.to_u32(), ..in_parent }
+}
+
+/// Where a field that starts at `offset` ends. No instance is longer than the file, so all offsets
+/// fit in 32 bits.
+@inline
+priv fn Heap.end_of_field(heap: Heap, class: u32, offset: u64, value_type: hprof.ValueType) -> u64 fails { HeapError } {
+    let end = offset + value_type.size(heap.index.header.id_size)
+    if end > heap.file.len {
+        fail .FieldsTooLong(heap.index.classes.id(class))
+    }
+    end
 }
 
 /// All fields in the instances of a class: its own first, then those of its parent, and so on.
 pub fn Heap.places(heap: Heap, class: u32) -> Vec<FieldPlace> fails { HeapError } {
     let places: Vec<FieldPlace> = []
-    let offset: u32 = 0
+    let offset: u64 = 0
     let next: Option<u32> = .Some(class)
     while next is .Some(declaring) {
         for field in heap.index.classes.fields(declaring) {
             if field.name == hprof.NONE {
                 fail .NoName(heap.index.classes.id(declaring))
             }
-            places.push(FieldPlace { declaring, name: field.name, offset, value_type: field.value_type })
-            offset += field.value_type.size(heap.index.header.id_size).to_u32()
+            let end = heap.end_of_field(class, offset, field.value_type)?
+            places.push(FieldPlace { declaring, name: field.name, offset: offset.to_u32(), value_type: field.value_type })
+            offset = end
         }
         next = heap.parent(declaring)?
     }
