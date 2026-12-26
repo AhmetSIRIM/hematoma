@@ -76,8 +76,9 @@ test "roots keep their kind and thread, system classes first" {
         let roots = index_of(full_dump(id_size).bytes)?.roots
         let all = [roots.at(i) for i in 0..roots.len()]
         assert all == [
-            GcRoot { id: 0x100, kind: .StickyClass, thread: 0 },
+            // Shark's hash table puts 0x200 in the slot 6 and 0x100 in the slot 7.
             GcRoot { id: 0x200, kind: .StickyClass, thread: 0 },
+            GcRoot { id: 0x100, kind: .StickyClass, thread: 0 },
             GcRoot { id: 0x300, kind: .JniGlobal, thread: 0 },
             GcRoot { id: 0x300, kind: .JniLocal, thread: 7 },
             GcRoot { id: 0x300, kind: .JavaFrame, thread: 7 },
