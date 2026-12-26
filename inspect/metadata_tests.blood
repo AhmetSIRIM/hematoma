@@ -1,0 +1,155 @@
+namespace inspect
+
+/// A dump with what every Android dump holds, and an app named `p.app`.
+fn device_sample(id_size: u64) -> heap.SampleHeap {
+    let sample = heap.SampleHeap.new(id_size)
+    let maker = sample.string("Google")
+    let build_id = sample.string("MRA58K")
+    let _ = sample.class_with_statics(BUILD, OBJECT, [], [("MANUFACTURER", REFERENCE, maker), ("ID", REFERENCE, build_id)])
+    let _ = sample.class_with_statics(BUILD_VERSION, OBJECT, [], [("SDK_INT", INT, 34)])
+    let _ = sample.class("android.content.pm.ApplicationInfo", OBJECT, [("processName", REFERENCE)])
+    let _ = sample.class("android.app.ActivityThread$$AppBindData", OBJECT, [("appInfo", REFERENCE)])
+    let process = sample.string("p.app")
+    let info = sample.instance("android.content.pm.ApplicationInfo", [("processName", process)])
+    let bound = sample.instance("android.app.ActivityThread$$AppBindData", [("appInfo", info)])
+    let thread = sample.next_id()
+    let _ = sample.class_with_statics(ACTIVITY_THREAD, OBJECT, [("mBoundApplication", REFERENCE)], [("sCurrentActivityThread", REFERENCE, thread)])
+    sample.instance_with_id(thread, ACTIVITY_THREAD, [("mBoundApplication", bound)])
+    sample
+}
+
+/// Each entry as `key: value`.
+fn metadata(sample: heap.SampleHeap) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, heap.HeapError } {
+    sample.save("a.hprof")?
+    metadata_in_file()?
+}
+
+fn metadata_in_file() -> Vec<str> needs { std.sys.Fs } fails { heap.HeapError } {
+    let dump = heap.Heap.open("a.hprof")?
+    defer heap.Heap.close(move dump)
+    let references = leaks.read_keyed_references(mut dump)?
+    ["${entry.key}: ${entry.value}" for entry in read_metadata(mut dump, references)?]
+}
+
+/// Why there is no metadata, or an empty text when there is.
+fn refusal(sample: heap.SampleHeap) -> str fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        match try metadata_in_file() {
+            .Ok(_) => ""
+            .Err(why) => "$why"
+        }
+    }
+}
+
+test "the metadata tells about the device, the app and the heap" {
+    for id_size in [4u64, 8] {
+        let sample = device_sample(id_size)
+        let worker = sample.instance(OBJECT, [])
+        sample.dump.open_segment(0x1c)
+        // One thread can be a root several times.
+        sample.dump.root(0x08, worker, 8)
+        sample.dump.root(0x08, worker, 8)
+        sample.dump.close_segment()
+        provide { std.sys.MemFs } {
+            let lines = metadata(sample)?
+            assert lines[..9].to_vec() == [
+                "Build.VERSION.SDK_INT: 34"
+                "Build.MANUFACTURER: Google"
+                "LeakCanary version: Unknown"
+                "App process name: p.app"
+                "Class count: 7"
+                "Instance count: 7"
+                "Primitive array count: 3"
+                "Object array count: 0"
+                "Thread count: 1"
+            ]
+            assert lines[9].starts_with("Heap total bytes: ")
+            assert lines.len() == 10
+        }
+    }
+}
+
+test "the bytes of the heap grow with each object" {
+    let sample = device_sample(8)
+    provide { std.sys.MemFs } {
+        let before = heap_total(sample)?
+        // An instance has the size that its class gives, and an array that of its elements.
+        let object = sample.instance(OBJECT, [])
+        assert heap_total(sample)? == before + 8
+        let _ = sample.object_array(OBJECT, [object, 0, 0])
+        assert heap_total(sample)? == before + 8 + 24
+        let _ = sample.primitive_array(INT, 2, b"\0\0\0\0\0\0\0\0")
+        assert heap_total(sample)? == before + 8 + 24 + 8
+    }
+}
+
+fn heap_total(sample: heap.SampleHeap) -> i64 needs { std.sys.Fs } fails { std.sys.IoError, heap.HeapError } {
+    let line = metadata(sample)?[9]
+    line["Heap total bytes: ".len()..].parse_i64() ?? -1
+}
+
+test "a dump that does not come from Android has no metadata" {
+    let sample = heap.SampleHeap.new(4)
+    assert refusal(sample)? == "class android.os.Build is not in the heap dump"
+}
+
+test "LeakCanary tells its version and which objects are gone in the meantime" {
+    let sample = device_sample(4)
+    let version = sample.string("2.14")
+    let _ = sample.class_with_statics("leakcanary.internal.InternalLeakCanary", OBJECT, [], [("version", REFERENCE, version)])
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class_with_statics("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [
+        ("key", REFERENCE), ("description", REFERENCE), ("watchUptimeMillis", LONG), ("retainedUptimeMillis", LONG)
+    ], [("heapDumpUptimeMillis", LONG, 9000)])
+    let key = sample.string("k")
+    // The last one is not retained yet.
+    for uptime in [5u64, 6, 0xffff_ffff_ffff_ffff] {
+        let _ = sample.instance("leakcanary.KeyedWeakReference", [("key", key), ("description", key), ("retainedUptimeMillis", uptime)])
+    }
+    provide { std.sys.MemFs } {
+        let lines = metadata(sample)?
+        assert lines[2] == "LeakCanary version: 2.14"
+        assert lines[lines.len() - 1] == "Count of retained yet cleared: 2 KeyedWeakReference instances"
+    }
+}
+
+test "bitmaps count with the native memory that is freed with them" {
+    let sample = device_sample(8)
+    let _ = sample.class(BITMAP, OBJECT, [("mWidth", INT), ("mHeight", INT)])
+    let _ = sample.class("p.Bitmap", BITMAP, [])
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class(CLEANER, "java.lang.ref.Reference", [("thunk", REFERENCE)])
+    let _ = sample.class(CLEANER_THUNK, OBJECT, [("this$$0", REFERENCE)])
+    let _ = sample.class(ALLOCATION_REGISTRY, OBJECT, [("size", LONG)])
+    let small = sample.instance(BITMAP, [("mWidth", 10), ("mHeight", 11)])
+    let large = sample.instance("p.Bitmap", [("mWidth", 10), ("mHeight", 12)])
+    for (bitmap, size) in [(small, 100u64), (large, 1000), (large, 20)] {
+        let registry = sample.instance(ALLOCATION_REGISTRY, [("size", size)])
+        let thunk = sample.instance(CLEANER_THUNK, [("this$$0", registry)])
+        let _ = sample.instance(CLEANER, [("referent", bitmap), ("thunk", thunk)])
+    }
+    let _ = sample.class(DISPLAY_METRICS, OBJECT, [("widthPixels", INT), ("heightPixels", INT)])
+    // Shark cannot say which bitmaps are large when the display has no instance.
+    assert refusal(sample)?.contains("no instance")
+    let _ = sample.instance(DISPLAY_METRICS, [("widthPixels", 10), ("heightPixels", 10)])
+    provide { std.sys.MemFs } {
+        let lines = metadata(sample)?
+        assert lines[10..].to_vec() == ["Bitmap count: 2", "Bitmap total bytes: 1120", "Large bitmap count: 1", "Large bitmap total bytes: 1020"]
+    }
+}
+
+test "databases are listed by name, open or closed" {
+    let sample = device_sample(4)
+    let _ = sample.class("android.database.sqlite.SQLiteDatabaseConfiguration", OBJECT, [("label", REFERENCE)])
+    let _ = sample.class(DATABASE, OBJECT, [("mConfigurationLocked", REFERENCE), ("mConnectionPoolLocked", REFERENCE)])
+    let other = sample.instance(OBJECT, [])
+    let label = sample.string("/data/a.db")
+    let config = sample.instance("android.database.sqlite.SQLiteDatabaseConfiguration", [("label", label)])
+    let _ = sample.instance(DATABASE, [("mConfigurationLocked", config), ("mConnectionPoolLocked", other)])
+    let _ = sample.instance(DATABASE, [])
+    let _ = sample.instance(DATABASE, [("mConfigurationLocked", config)])
+    provide { std.sys.MemFs } {
+        assert metadata(sample)?[10..].to_vec() == ["Db 1: open /data/a.db", "Db 2: closed /data/a.db"]
+    }
+}

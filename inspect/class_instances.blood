@@ -1,0 +1,56 @@
+namespace inspect
+
+/// The instances of a class and of the classes that extend it, in Shark's order. Like Shark, this
+/// goes by the ids of the classes, so another class with the same name does not count.
+priv fn all_instances(heap: heap.Heap, class: u32) -> Vec<u32> fails { heap.HeapError } {
+    let kinships = Vec.filled(heap.index.classes.len(), Kinship.NotAskedYet)
+    kinships[class.to_u64()] = .Extends
+    let found: Vec<u32> = []
+    for i in 0..heap.index.objects.len() {
+        let object = i.to_u32()
+        if !(heap.index.objects.kind(object) is .Instance) {
+            continue
+        }
+        let own = heap.class_of(object)?
+        if kinships[own.to_u64()] is .NotAskedYet {
+            settle_kinship(heap, own, mut kinships)?
+        }
+        if kinships[own.to_u64()] is .Extends {
+            found.push(object)
+        }
+    }
+    found
+}
+
+/// How a class relates to the one whose instances are wanted.
+@derive(Copy)
+priv enum Kinship {
+    NotAskedYet
+    Extends
+    Unrelated
+}
+
+priv fn settle_kinship(heap: heap.Heap, class: u32, mut kinships: Vec<Kinship>) fails { heap.HeapError } {
+    let walked: Vec<u32> = []
+    let next: Option<u32> = .Some(class)
+    let kinship = Kinship.Unrelated
+    while next is .Some(current) {
+        if !(kinships[current.to_u64()] is .NotAskedYet) {
+            kinship = kinships[current.to_u64()]
+            break
+        }
+        walked.push(current)
+        next = heap.parent(current)?
+    }
+    for passed in walked {
+        kinships[passed.to_u64()] = kinship
+    }
+}
+
+/// The instances of exactly this class, in Shark's order.
+priv fn direct_instances(heap: heap.Heap, class: u32) -> Vec<u32> {
+    [
+        i.to_u32() for i in 0..heap.index.objects.len()
+        if heap.index.objects.kind(i.to_u32()) is .Instance && heap.index.objects.class(i.to_u32()) == .Some(class)
+    ]
+}

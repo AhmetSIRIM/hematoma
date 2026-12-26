@@ -1,0 +1,149 @@
+namespace inspect
+
+const BUILD: str = "android.os.Build"
+const BUILD_VERSION: str = "android.os.Build$$VERSION"
+const ACTIVITY_THREAD: str = "android.app.ActivityThread"
+const DATABASE: str = "android.database.sqlite.SQLiteDatabase"
+
+/// One line of the metadata at the end of a leak report.
+@derive(Eq)
+pub struct MetadataEntry {
+    pub key: str
+    pub value: str
+}
+
+/// Facts about the app, the device and the heap, in Shark's order. Fails when the heap dump does not
+/// come from Android. `references` are all references of LeakCanary in the dump.
+///
+/// Shark also prints `Stats`, which tells how it read the file and not what is in it.
+pub fn read_metadata(mut heap: heap.Heap, references: [leaks.KeyedReference]) -> Vec<MetadataEntry> needs { std.sys.Fs } fails { heap.HeapError } {
+    let entries: Vec<MetadataEntry> = []
+    add_build(mut heap, mut entries)?
+    entries.push(MetadataEntry { key: "LeakCanary version", value: leak_canary_version(mut heap)? })
+    entries.push(MetadataEntry { key: "App process name", value: process_name(mut heap)? })
+    entries.push(MetadataEntry { key: "Class count", value: "${heap.index.objects.count(.Class)}" })
+    entries.push(MetadataEntry { key: "Instance count", value: "${heap.index.objects.count(.Instance)}" })
+    entries.push(MetadataEntry { key: "Primitive array count", value: "${heap.index.objects.count(.PrimitiveArray)}" })
+    entries.push(MetadataEntry { key: "Object array count", value: "${heap.index.objects.count(.ObjectArray)}" })
+    entries.push(MetadataEntry { key: "Thread count", value: "${thread_count(heap)}" })
+    entries.push(MetadataEntry { key: "Heap total bytes", value: "${heap_bytes(mut heap)?}" })
+    if read_bitmap_totals(mut heap)? is .Some(bitmaps) {
+        entries.push(MetadataEntry { key: "Bitmap count", value: "${bitmaps.count}" })
+        entries.push(MetadataEntry { key: "Bitmap total bytes", value: "${bitmaps.bytes}" })
+        entries.push(MetadataEntry { key: "Large bitmap count", value: "${bitmaps.large_count}" })
+        entries.push(MetadataEntry { key: "Large bitmap total bytes", value: "${bitmaps.large_bytes}" })
+    }
+    add_databases(mut heap, mut entries)?
+    let cleared: u64 = 0
+    for reference in references {
+        if reference.is_retained() && reference.referent == 0 {
+            cleared += 1
+        }
+    }
+    if cleared > 0 {
+        entries.push(MetadataEntry { key: "Count of retained yet cleared", value: "$cleared KeyedWeakReference instances" })
+    }
+    entries
+}
+
+priv fn add_build(mut heap: heap.Heap, mut entries: Vec<MetadataEntry>) needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(build) = heap.class_named(heap.name(BUILD)?) else { fail .NoClassNamed(BUILD) }
+    let .Some(version) = heap.class_named(heap.name(BUILD_VERSION)?) else { fail .NoClassNamed(BUILD_VERSION) }
+    let manufacturer = need_static_string(mut heap, build, "MANUFACTURER")?
+    let .Some(sdk) = heap.static_value(version, "SDK_INT")? else {
+        fail .NoField { id: heap.index.classes.id(version), field: "$BUILD_VERSION.SDK_INT" }
+    }
+    let .Some(sdk_number) = sdk.as_int() else {
+        fail .WrongField { id: heap.index.classes.id(version), field: "$BUILD_VERSION.SDK_INT", expected: "an int" }
+    }
+    // Shark reads this too and fails without it, but does not print it.
+    let _ = need_static_string(mut heap, build, "ID")?
+    entries.push(MetadataEntry { key: "Build.VERSION.SDK_INT", value: "$sdk_number" })
+    entries.push(MetadataEntry { key: "Build.MANUFACTURER", value: manufacturer })
+}
+
+/// A string in a static field of `android.os.Build`.
+priv fn need_static_string(mut heap: heap.Heap, build: u32, name: str) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let id = heap.index.classes.id(build)
+    let .Some(field) = heap.static_value(build, name)? else { fail .NoField { id, field: "$BUILD.$name" } }
+    let .Some(text) = heap.string(field)? else { fail .WrongField { id, field: "$BUILD.$name", expected: "a string" } }
+    text
+}
+
+priv fn leak_canary_version(mut heap: heap.Heap) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name("leakcanary.internal.InternalLeakCanary")?) else { return "Unknown" }
+    let .Some(version) = heap.static_value(class, "version")? else { return "Unknown" }
+    heap.string(version)? ?? "Unknown"
+}
+
+priv fn process_name(mut heap: heap.Heap) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(ACTIVITY_THREAD)?) else { return "Unknown" }
+    let field = heap.static_value(class, "sCurrentActivityThread")?
+    for key in [
+        heap.key(ACTIVITY_THREAD, "mBoundApplication")?,
+        heap.key("android.app.ActivityThread$$AppBindData", "appInfo")?,
+        heap.key("android.content.pm.ApplicationInfo", "processName")?,
+    ] {
+        let .Some(value) = field else { return "Unknown" }
+        let .Some(instance) = heap.target_instance(value)? else { return "Unknown" }
+        field = heap.get(instance, key)?
+    }
+    let .Some(value) = field else { return "Unknown" }
+    // Unlike for other strings, Shark fails here when the object is not in the heap dump.
+    let .Some(name) = heap.target_instance(value)? else { return "Unknown" }
+    if heap.text_of(name)? is .Some(text) { heap.read_text(text)? } else { "Unknown" }
+}
+
+priv fn thread_count(heap: heap.Heap) -> u64 {
+    let ids: Vec<u64> = []
+    for i in 0..heap.index.roots.len() {
+        let root = heap.index.roots.at(i)
+        if root.kind is .ThreadObject {
+            ids.push(root.id)
+        }
+    }
+    ids.sort_u64()
+    ids.dedup()
+    ids.len()
+}
+
+/// Bytes of all objects without the headers of arrays. Like in Shark, the sum wraps around at 32
+/// bits.
+priv fn heap_bytes(mut heap: heap.Heap) -> i32 needs { std.sys.Fs } fails { heap.HeapError } {
+    let sum: u64 = 0
+    for i in 0..heap.index.objects.len() {
+        let object = i.to_u32()
+        sum += match heap.index.objects.kind(object) {
+            .Class => heap.class_record_len(object)?
+            .Instance => heap.index.classes.instance_size(heap.class_of(object)?).to_u64()
+            .ObjectArray | .PrimitiveArray => {
+                let .Some(array) = heap.array(object)? else { continue }
+                array.len * array.element_type.size(heap.index.header.id_size)
+            }
+        }
+    }
+    sum.to_i32()
+}
+
+/// Adds the databases that have a name, and whether each is open.
+priv fn add_databases(mut heap: heap.Heap, mut entries: Vec<MetadataEntry>) needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(DATABASE)?) else { return }
+    let config_key = heap.key(DATABASE, "mConfigurationLocked")?
+    let pool_key = heap.key(DATABASE, "mConnectionPoolLocked")?
+    let label_key = heap.key("android.database.sqlite.SQLiteDatabaseConfiguration", "label")?
+    let number: u64 = 1
+    let text_len: u64 = 0
+    for database in all_instances(heap, class)? {
+        let .Some(config_field) = heap.get(database, config_key)? else { continue }
+        let .Some(config) = heap.target_instance(config_field)? else { continue }
+        let .Some(label_field) = heap.get(config, label_key)? else { continue }
+        let .Some(label) = heap.string(label_field)? else { continue }
+        let .Some(pool) = heap.get(database, pool_key)? else { continue }
+        text_len += label.len()
+        if text_len > MAX_TEXT_LEN {
+            fail .TooMuchText(heap.id(database))
+        }
+        entries.push(MetadataEntry { key: "Db $number", value: if pool.as_id().is_some() { "open $label" } else { "closed $label" } })
+        number += 1
+    }
+}
