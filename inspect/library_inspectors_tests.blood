@@ -152,7 +152,8 @@ test "an animator with a list fails when a field of all lists has no name" {
         let other = sample.instance(OBJECT, [])
         let animator = sample.instance("android.animation.Animator", [("mListeners", other)])
         let without = sample.instance("android.animation.Animator", [])
-        assert failure(sample, animator)?.contains("one of its fields has no name") == fails
+        let why = failure(sample, animator)?
+        assert why.contains("one of its fields has no name") == fails && why.is_empty() != fails
         assert failure(sample, without)?.is_empty()
     }
 }
