@@ -100,11 +100,16 @@ test "texts with the same bytes count as one" {
     dump.text(11, long)
     dump.text(12, "${long}y")
     dump.text(13, "${long}z")
+    // Longer than the parts in which a long text is read.
+    let longest = "a".repeat(3 * DIGESTED_AT_ONCE)
+    dump.text(14, "${longest}y")
+    dump.text(15, "${longest}z")
     provide { std.sys.MemFs } {
         std.sys.Fs.write("sample.hprof", dump.bytes.view_of().to_vec())?
         let file = HeapFile.open("sample.hprof")?
         defer HeapFile.close(move file)
         let texts = HeapIndex.read(mut file)?.texts
+        assert texts.find(14).is_some() && texts.find(14) != texts.find(15)
         assert texts.find(5).is_some()
         assert texts.find(5) == texts.find(7) && texts.find(7) == texts.find(8)
         assert texts.find(5) != texts.find(6)
@@ -114,6 +119,24 @@ test "texts with the same bytes count as one" {
         assert texts.find_bytes(mut file, "")? == texts.find(9)
         assert texts.find_bytes(mut file, "${long}z")? == texts.find(13)
         assert texts.find_bytes(mut file, "sam")?.is_none()
+    }
+}
+
+test "long texts that differ only near the end are told apart in little time" {
+    let start = "a".repeat(1100)
+    let dump = SampleDump.new(4)
+    for i in 0..20_000u64 {
+        // Each text comes twice.
+        dump.text(i + 1, "$start${100_000 + i / 2}")
+    }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("sample.hprof", dump.bytes.view_of().to_vec())?
+        let file = HeapFile.open("sample.hprof")?
+        defer HeapFile.close(move file)
+        let texts = HeapIndex.read(mut file)?.texts
+        assert texts.find(1).is_some() && texts.find(1) == texts.find(2)
+        assert texts.find(1) != texts.find(3)
+        assert texts.find(19_999) == texts.find(20_000)
     }
 }
 

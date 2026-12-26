@@ -43,6 +43,93 @@ test "leaking objects are listed with their ids and classes" {
     }
 }
 
+/// Refuses large writes. An answer that is collected in memory first comes in one of them.
+layer SmallWrites: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        0
+    }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        if bytes.len() > 200_000 {
+            fail std.sys.io_of(std.os.EFBIG, "<stdout>")
+        }
+    }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_text: str) {}
+    fn is_tty(_fd: i32) -> bool {
+        false
+    }
+}
+
+test "a long list is written in parts" {
+    let sample = heap.SampleHeap.new(4)
+    let name = "n".repeat(50_000)
+    let _ = sample.class("android.app.Fragment", "java.lang.Object", [("mFragmentManager", 2)])
+    let _ = sample.class(name, "android.app.Fragment", [])
+    for _ in 0..20 {
+        let _ = sample.instance(name, [])
+    }
+    provide { std.sys.MemFs, SmallWrites } {
+        sample.save("a.hprof")?
+        assert run(["leaking", "a.hprof"]) == 0
+    }
+}
+
+/// Adds references of LeakCanary that wait for these objects.
+fn watch(mut sample: heap.SampleHeap, objects: [u64]) {
+    let _ = sample.class("java.lang.ref.Reference", "java.lang.Object", [("referent", 2)])
+    let watching = "com.squareup.leakcanary.KeyedWeakReference"
+    let _ = sample.class(watching, "java.lang.ref.Reference", [("key", 2)])
+    let key = sample.string("key")
+    for object in objects {
+        let _ = sample.instance(watching, [("referent", object), ("key", key)])
+    }
+}
+
+test "a primitive array in front of all others has a class name" {
+    let sample = heap.SampleHeap.new(4)
+    let bytes = sample.primitive_array(8, 1, b"a")
+    let text = sample.string("text")
+    let chars = sample.chars("a")
+    watch(mut sample, [bytes, text, chars])
+    let lines = ["${heap.hex(bytes)} byte[]", "${heap.hex(text)} java.lang.String", "${heap.hex(chars)} char[]"]
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        sample.save("a.hprof")?
+        assert run(["leaking", "a.hprof"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Leaking objects: 3\n${lines[0]}\n${lines[1]}\n${lines[2]}\n"
+    }
+}
+
+@timeout(ms: 20_000)
+test "an object without a class name is found before the first line and in little time" {
+    // The last object has no class, or a class without a name.
+    for class_id in [0x999u64, 0x800_000] {
+        let sample = heap.SampleHeap.new(4)
+        let fragment = sample.class("android.app.Fragment", "java.lang.Object", [("mFragmentManager", 2)])
+        watch(mut sample, [0x900_000])
+        // The names take turns, so the last one is never the one that is needed.
+        sample.dump.text(900, "\u{e9}".repeat(500_000))
+        sample.dump.text(901, "\u{ea}".repeat(500_000))
+        for i in 0..20_000u64 {
+            sample.dump.class_name(0x100_000 + i, 900 + i % 2)
+        }
+        sample.dump.open_segment(0x1c)
+        for i in 0..20_000u64 {
+            sample.dump.plain_class(0x100_000 + i, fragment)
+            sample.dump.instance(0x200_000 + i, 0x100_000 + i, b"\x00\x00\x00\x00")
+        }
+        sample.dump.plain_class(0x800_000, 0)
+        sample.dump.object_array(0x900_000, class_id, [])
+        sample.dump.close_segment()
+        let reason = if class_id == 0x999 { "the class of object 900000 is not in the heap dump" } else { "class 800000 or one of its fields has no name" }
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            sample.save("a.hprof")?
+            assert run(["leaking", "a.hprof"]) == 1
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+            assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: a.hprof: $reason\n"
+        }
+    }
+}
+
 test "an object that cannot be judged gives one line and exit code 1" {
     let sample = heap.SampleHeap.new(4)
     let _ = sample.class("android.app.ContextImpl", "java.lang.Object", [("mOuterContext", 2)])

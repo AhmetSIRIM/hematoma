@@ -12,6 +12,8 @@ pub enum HeapError {
     NoParent { id: u64 }
     /// A class without a name, or with a field without a name.
     NoName { id: u64 }
+    /// A class whose instances would be longer than the file.
+    FieldsTooLong { id: u64 }
     NoClassNamed { name: str }
     NoInstanceOf { name: str }
     NoField { id: u64, field: str }
@@ -33,6 +35,7 @@ impl std.Show for HeapError {
             .NoClass(id) => s.push("the class of object ${hex(id)} is not in the heap dump")
             .NoParent(id) => s.push("the parent of class ${hex(id)} is not in the heap dump")
             .NoName(id) => s.push("class ${hex(id)} or one of its fields has no name")
+            .FieldsTooLong(id) => s.push("the fields of class ${hex(id)} need more bytes than the file has")
             .NoClassNamed(name) => s.push("class $name is not in the heap dump")
             .NoInstanceOf(name) => s.push("the heap dump has class $name, but no instance of it")
             .NoField { id, field } => s.push("object ${hex(id)} has no field $field")

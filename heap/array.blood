@@ -37,7 +37,8 @@ pub fn Heap.element(mut heap: Heap, array: Array, i: u64) -> Value needs { std.s
     heap.value_at(array.at + i * array.element_type.size(heap.index.header.id_size), array.element_type)?
 }
 
-/// The bytes of the elements from `from` up to `end`, until the next read.
+/// The bytes of the elements from `from` up to `end`, until the next read. The range must be inside
+/// the array: one from the heap dump has to be checked first.
 pub fn Heap.element_bytes(mut heap: Heap, array: Array, from: u64, end: u64) -> [u8] needs { std.sys.Fs } fails { HeapError } {
     assert from <= end && end <= array.len
     let size = array.element_type.size(heap.index.header.id_size)

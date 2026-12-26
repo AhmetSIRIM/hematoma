@@ -1,0 +1,58 @@
+namespace hprof
+
+test "each object has its own class, however far apart the ids of the classes are" {
+    // The first classes are a power of 2 apart, and the ids do not all fit in 4 bytes.
+    let class_ids = [0x70_0000_0000 + i * 8192 for i in 0..5u64]
+    class_ids.push(0x7000_0000_0000_0000)
+    class_ids.push(0x70_0000_0003)
+    for classes_first in [true, false] {
+        let dump = SampleDump.new(8)
+        dump.open_segment(0x1c)
+        if classes_first {
+            for id in class_ids {
+                dump.plain_class(id, 0)
+            }
+        }
+        for i in 0..100u64 {
+            dump.instance(0x71_0000_0000 + i * 8, class_ids[i % class_ids.len()], b"")
+            dump.object_array(0x72_0000_0000 + i * 8, class_ids[i * 3 % class_ids.len()], [])
+            dump.instance(0x73_0000_0000 + i * 8, 0x70_0000_0000 + 5 * 8192, b"")
+            dump.instance(0x74_0000_0000 + i * 8, 0, b"")
+        }
+        if !classes_first {
+            for id in class_ids {
+                dump.plain_class(id, 0)
+            }
+        }
+        dump.close_segment()
+        let index = index_of(dump.bytes)?
+        let class_of = [index.objects.find(id) ?? NONE for id in class_ids]
+        for i in 0..100u64 {
+            let instance = index.objects.find(0x71_0000_0000 + i * 8) ?? NONE
+            let array = index.objects.find(0x72_0000_0000 + i * 8) ?? NONE
+            assert index.objects.class(instance) == index.objects.class(class_of[i % class_ids.len()])
+            assert index.objects.class(array) == index.objects.class(class_of[i * 3 % class_ids.len()])
+            // No class has the ids that these name.
+            for start in [0x73_0000_0000u64, 0x74_0000_0000] {
+                assert index.objects.class(index.objects.find(start + i * 8) ?? NONE).is_none()
+            }
+        }
+    }
+}
+
+test "an object that names class 0 gets the class with the id 0, and none when there is no such class" {
+    for has_class_0 in [true, false] {
+        let dump = SampleDump.new(8)
+        dump.open_segment(0x1c)
+        // Its id comes before 0, so the class with the id 0 is not the first one.
+        dump.plain_class(high_id(8), 0)
+        if has_class_0 {
+            dump.plain_class(0, 0)
+        }
+        dump.instance(0x300, 0, b"")
+        dump.close_segment()
+        let index = index_of(dump.bytes)?
+        let expected: Option<u32> = if has_class_0 { .Some(1) } else { .None }
+        assert index.objects.class(index.objects.find(0x300) ?? NONE) == expected
+    }
+}

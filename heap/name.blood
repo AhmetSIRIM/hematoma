@@ -8,17 +8,35 @@ pub struct Name {
     priv dotted: u32
     /// The index of the text as the names of classes are written in this file, or `NONE`.
     priv written: u32
+    /// Its place among the names that were looked up.
+    priv index: u32
+}
+
+/// The classes that have a name, and which of them is the nearest parent of each class.
+priv struct NamedClasses {
+    name: Name
+    classes: Vec<u32>
+    nearest: NearestMarks
 }
 
 pub fn Heap.name(mut heap: Heap, name: str) -> Name needs { std.sys.Fs } fails { HeapError } {
-    try { find_name(mut heap.file, heap.index, name)? } catch { why => fail HeapError.Unusable(why) }
+    try { find_name(mut heap.file, heap.index, mut heap.lookups, name)? } catch { why => fail HeapError.Unusable(why) }
 }
 
-priv fn find_name(mut file: hprof.HeapFile, index: hprof.HeapIndex, name: str) -> Name needs { std.sys.Fs } fails { hprof.DumpError } {
+priv fn find_name(mut file: hprof.HeapFile, index: hprof.HeapIndex, mut lookups: ClassLookups, name: str) -> Name needs { std.sys.Fs } fails { hprof.DumpError } {
     let dotted = index.texts.find_bytes(mut file, name)? ?? hprof.NONE
     // A desktop JVM writes slashes. Shark reads them as dots, but also takes dots as they are.
     let written = if index.header.is_android { dotted } else { index.texts.find_bytes(mut file, name.replace(".", "/"))? ?? hprof.NONE }
-    Name { dotted, written }
+    for known in lookups.names {
+        if known.name.dotted == dotted && known.name.written == written {
+            return known.name
+        }
+    }
+    let found = Name { dotted, written, index: lookups.names.len().to_u32() }
+    let classes = classes_named(lookups.tree, found)
+    let nearest = mark_nearest(lookups.tree, classes)
+    lookups.names.push(NamedClasses { name: found, classes: move classes, nearest })
+    found
 }
 
 /// The class that Shark finds by this name. Several classes can have it.
@@ -45,14 +63,14 @@ pub fn Heap.parent(heap: Heap, class: u32) -> Option<u32> fails { HeapError } {
 
 /// Whether the class or one of its parents has the name.
 pub fn Heap.is_a(heap: Heap, class: u32, name: Name) -> bool fails { HeapError } {
-    let next: Option<u32> = .Some(class)
-    while next is .Some(current) {
-        if heap.has_name(current, name)? {
-            return true
-        }
-        next = heap.parent(current)?
+    let tree = heap.lookups.tree
+    let named = heap.lookups.names[name.index.to_u64()]
+    let found: Option<u32> = if nearest_mark(named.nearest, tree.positions[class.to_u64()]) is .Some(mark) { .Some(named.classes[mark.to_u64()]) } else { .None }
+    if gap_before(tree, tree.name_gaps, class, found) is .Some(gap) {
+        let id = heap.index.classes.id(gap)
+        fail if heap.index.classes.name(gap).is_none() { HeapError.NoName(id) } else { HeapError.NoParent(id) }
     }
-    false
+    found.is_some()
 }
 
 /// Whether the class of the instance or one of its parents has the name.

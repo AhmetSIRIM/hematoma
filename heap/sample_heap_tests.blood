@@ -99,7 +99,8 @@ fn push_value(mut dump: hprof.SampleDump, type_code: u8, value: u64) {
     }
 }
 
-/// An instance with these values. All other fields are 0. A name stands for each field that has it.
+/// An instance with these values. All other fields are 0. A field name stands for each field that has
+/// it, and a class name with a field name, such as `p.A.size`, for the one that the class declares.
 fn SampleHeap.instance(mut sample: SampleHeap, class: str, values: Vec<(str, u64)>) -> u64 {
     let id = sample.next_id()
     sample.instance_with_id(id, class, values)
@@ -119,7 +120,7 @@ fn SampleHeap.instance_with_id(mut sample: SampleHeap, id: u64, class: str, valu
                 for field in known.fields {
                     let bits: u64 = 0
                     for value in values {
-                        if value.0 == field.0 {
+                        if value.0 == field.0 || value.0 == "$name.${field.0}" {
                             bits = value.1
                         }
                     }

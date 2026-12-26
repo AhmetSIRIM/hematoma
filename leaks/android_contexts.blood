@@ -7,6 +7,8 @@ pub struct AndroidContexts {
     priv activity: heap.Name
     priv application: heap.Name
     priv service: heap.Name
+    /// For each class.
+    priv kinds: Vec<ClassKind>
     priv decor_context: heap.Name
     priv base: heap.FieldKey
     priv phone_window: heap.FieldKey
@@ -45,11 +47,12 @@ priv enum ContextStep {
 }
 
 pub fn AndroidContexts.new(mut heap: heap.Heap) -> AndroidContexts needs { std.sys.Fs } fails { heap.HeapError } {
-    AndroidContexts {
+    let contexts = AndroidContexts {
         wrapper: heap.name("android.content.ContextWrapper")?
         activity: heap.name("android.app.Activity")?
         application: heap.name("android.app.Application")?
         service: heap.name("android.app.Service")?
+        kinds: Vec.filled(heap.index.classes.len(), ClassKind.NotWorkedOut)
         decor_context: heap.name("com.android.internal.policy.DecorContext")?
         base: heap.key("android.content.ContextWrapper", "mBase")?
         phone_window: heap.key("com.android.internal.policy.DecorContext", "mPhoneWindow")?
@@ -58,6 +61,8 @@ pub fn AndroidContexts.new(mut heap: heap.Heap) -> AndroidContexts needs { std.s
         known_ends: Map.new()
         failures: []
     }
+    contexts.fill_kinds(heap)
+    contexts
 }
 
 /// Whether the instance is an activity that Android has destroyed. Before API 17 an activity does
@@ -152,21 +157,62 @@ priv fn AndroidContexts.unwrap_once(contexts: AndroidContexts, mut heap: heap.He
 
 /// The first of the known kinds among the class of the instance and its parents.
 priv fn AndroidContexts.kind(contexts: AndroidContexts, heap: heap.Heap, instance: u32) -> Option<ContextKind> fails { heap.HeapError } {
-    let next: Option<u32> = .Some(heap.class_of(instance)?)
-    while next is .Some(class) {
-        if heap.has_name(class, contexts.wrapper)? {
-            return .Some(.Wrapper)
+    match contexts.kinds[heap.class_of(instance)?.to_u64()] {
+        .Known(kind) => .Some(kind)
+        .NoContext | .NotWorkedOut => .None
+        .Gap(class) => {
+            // One of these fails.
+            let _ = heap.has_name(class, contexts.wrapper)?
+            let _ = heap.parent(class)?
+            .None
         }
-        if heap.has_name(class, contexts.activity)? {
-            return .Some(.Activity)
-        }
-        if heap.has_name(class, contexts.application)? {
-            return .Some(.Application)
-        }
-        if heap.has_name(class, contexts.service)? {
-            return .Some(.Service)
-        }
-        next = heap.parent(class)?
     }
-    .None
+}
+
+/// What the class and its parents say about the kind of its instances.
+@derive(Copy)
+priv enum ClassKind {
+    NotWorkedOut
+    Known { kind: ContextKind }
+    NoContext
+    /// This class has no name, or its parent is not in the heap dump.
+    Gap { class: u32 }
+}
+
+/// Works out the kinds of all classes, each once.
+priv fn AndroidContexts.fill_kinds(mut contexts: AndroidContexts, heap: heap.Heap) {
+    let walked: Vec<u32> = []
+    for start in 0..contexts.kinds.len() {
+        let next: Option<u32> = .Some(start.to_u32())
+        let found = ClassKind.NoContext
+        while next is .Some(class) {
+            let known = contexts.kinds[class.to_u64()]
+            found = if known is .NotWorkedOut { contexts.own_kind(heap, class) } else { known }
+            walked.push(class)
+            if !(found is .NoContext) || !(known is .NotWorkedOut) {
+                break
+            }
+            next = heap.index.classes.parent(class)
+        }
+        while (try walked.pop()).ok() is .Some(class) {
+            contexts.kinds[class.to_u64()] = found
+        }
+    }
+}
+
+/// The kind that the class says itself, without its parents.
+priv fn AndroidContexts.own_kind(contexts: AndroidContexts, heap: heap.Heap, class: u32) -> ClassKind {
+    let names = [
+        (contexts.wrapper, ContextKind.Wrapper)
+        (contexts.activity, ContextKind.Activity)
+        (contexts.application, ContextKind.Application)
+        (contexts.service, ContextKind.Service)
+    ]
+    for (name, kind) in names {
+        match try heap.has_name(class, name) {
+            .Ok(is_match) => if is_match { return .Known(kind) }
+            .Err(_) => return .Gap(class)
+        }
+    }
+    if heap.index.classes.lacks_parent(class) { .Gap(class) } else { .NoContext }
 }

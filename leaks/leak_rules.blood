@@ -26,6 +26,8 @@ priv enum LeakSign {
     IsHiddenToast
 }
 
+// From AndroidObjectInspectors.kt of Shark, https://github.com/square/leakcanary, under the license in licenses/shark.txt.
+
 /// The rules of Shark in the order in which it tries them. An object that one of them finds is not
 /// tried with the rest, which matters when a later rule would fail.
 priv fn leak_rules() -> Vec<LeakRule> {

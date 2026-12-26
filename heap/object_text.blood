@@ -4,7 +4,7 @@ namespace heap
 pub fn Heap.class_name(mut heap: Heap, class: u32) -> str needs { std.sys.Fs } fails { HeapError } {
     let id = heap.index.classes.id(class)
     let .Some(name) = heap.index.classes.name(class) else { fail .NoName(id) }
-    let written = std.text.from_utf8_lossy(heap.text_bytes(name)?)
+    let written = decode_utf8(heap.text_bytes(name)?)
     if heap.index.header.is_android {
         return written
     }
@@ -60,7 +60,7 @@ pub fn simple_name(name: str) -> str {
 
 /// The name of a field.
 pub fn Heap.field_name(mut heap: Heap, place: FieldPlace) -> str needs { std.sys.Fs } fails { HeapError } {
-    std.text.from_utf8_lossy(heap.text_bytes(place.name)?)
+    decode_utf8(heap.text_bytes(place.name)?)
 }
 
 priv fn Heap.text_bytes(mut heap: Heap, text: u32) -> [u8] needs { std.sys.Fs } fails { HeapError } {

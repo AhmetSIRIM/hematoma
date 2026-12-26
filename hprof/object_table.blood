@@ -8,9 +8,6 @@ pub enum ObjectKind {
     PrimitiveArray
 }
 
-/// The kinds in the order in which Shark looks for an id.
-const OBJECT_KINDS: [ObjectKind; 4] = [.Class, .Instance, .ObjectArray, .PrimitiveArray]
-
 /// Every object of the heap dump. An object's index is its place among all objects by id. Objects
 /// with the same id are sorted by kind, and then by their place in the file.
 ///
@@ -20,14 +17,9 @@ pub struct ObjectTable {
     /// In ascending order. Empty for a dump where each object has an id of its own.
     priv repeated_ids: Vec<RepeatedId>
     priv positions: Vec<u32>
-    priv shapes: Vec<Shape>
-}
-
-/// The kind of an object in the upper 2 bits, and below it what the kind needs: the class of a
-/// class object, an instance or an object array, or the type of a primitive array's elements.
-@derive(Copy)
-priv struct Shape {
-    bits: u32
+    /// The kind of each object in the upper 2 bits, and below it what the kind needs: the class of
+    /// a class object, an instance or an object array, or the type of a primitive array's elements.
+    priv shapes: Vec<u32>
 }
 
 /// Several objects with the same id.
@@ -41,7 +33,8 @@ priv struct RepeatedId {
 
 const SHAPE_DETAIL: u32 = 0x3fff_ffff
 
-priv fn Shape.kind_code(kind: ObjectKind) -> u64 {
+/// Grows in the order in which Shark looks for an id.
+priv fn kind_code(kind: ObjectKind) -> u32 {
     match kind {
         .Class => 0
         .Instance => 1
@@ -50,9 +43,9 @@ priv fn Shape.kind_code(kind: ObjectKind) -> u64 {
     }
 }
 
-priv fn Shape.new(kind: ObjectKind, detail: u32) -> Shape {
+priv fn shape_of(kind: ObjectKind, detail: u32) -> u32 {
     // A class takes more than 4 bytes in a file of at most 4 GiB, so its number fits in 30 bits.
-    Shape { bits: (Shape.kind_code(kind).to_u32() << 30) | (detail & SHAPE_DETAIL) }
+    (kind_code(kind) << 30) | (detail & SHAPE_DETAIL)
 }
 
 pub fn ObjectTable.len(objects: ObjectTable) -> u64 {
@@ -83,7 +76,7 @@ pub fn ObjectTable.position(objects: ObjectTable, object: u32) -> u64 {
 
 @inline
 pub fn ObjectTable.kind(objects: ObjectTable, object: u32) -> ObjectKind {
-    match objects.shapes[object.to_u64()].bits >> 30 {
+    match objects.shapes[object.to_u64()] >> 30 {
         0 => .Class
         1 => .Instance
         2 => .ObjectArray
@@ -95,22 +88,22 @@ pub fn ObjectTable.kind(objects: ObjectTable, object: u32) -> ObjectKind {
 /// array. `None` for a primitive array, and when the heap dump does not name the class.
 @inline
 pub fn ObjectTable.class(objects: ObjectTable, object: u32) -> Option<u32> {
-    let bits = objects.shapes[object.to_u64()].bits
+    let bits = objects.shapes[object.to_u64()]
     let class = bits & SHAPE_DETAIL
     if (bits >> 30) == 3 || class == SHAPE_DETAIL { .None } else { .Some(class) }
 }
 
 /// The type of the elements of a primitive array.
 pub fn ObjectTable.element_type(objects: ObjectTable, object: u32) -> Option<ValueType> {
-    let bits = objects.shapes[object.to_u64()].bits
+    let bits = objects.shapes[object.to_u64()]
     if (bits >> 30) == 3 { ValueType.from_code((bits & SHAPE_DETAIL).to_u8()) } else { .None }
 }
 
 pub fn ObjectTable.count(objects: ObjectTable, kind: ObjectKind) -> u64 {
-    let code = Shape.kind_code(kind).to_u32()
+    let code = kind_code(kind)
     let count: u64 = 0
     for shape in objects.shapes {
-        if (shape.bits >> 30) == code {
+        if (shape >> 30) == code {
             count += 1
         }
     }
@@ -121,10 +114,13 @@ pub fn ObjectTable.count(objects: ObjectTable, kind: ObjectKind) -> u64 {
 pub struct ObjectTableBuilder {
     priv ids: IdColumn
     priv positions: Vec<u32>
-    /// The id of the class, or the code of the element type.
-    priv details: IdColumn
-    priv kinds: Vec<ObjectKind>
+    /// The id of the class. A primitive array has none, and its own id stands here.
+    priv class_ids: IdColumn
+    /// The code of the kind, or `ELEMENT_TYPE` and the code of the element type.
+    priv tags: Vec<u8>
 }
+
+const ELEMENT_TYPE: u8 = 0x80
 
 /// Bytes in the shortest record of an object: an empty primitive array.
 const MIN_OBJECT_LEN: u64 = 14
@@ -135,68 +131,80 @@ pub fn ObjectTableBuilder.new(id_size: u64, file_len: u64) -> ObjectTableBuilder
     ObjectTableBuilder {
         ids: IdColumn.with_capacity(id_size, most)
         positions: Vec.with_capacity(most)
-        details: IdColumn.with_capacity(id_size, most)
-        kinds: Vec.with_capacity(most)
+        class_ids: IdColumn.with_capacity(id_size, most)
+        tags: Vec.with_capacity(most)
     }
 }
 
+/// `detail` is the id of the class, or the code of the element type.
 @inline
 pub fn ObjectTableBuilder.push(mut builder: ObjectTableBuilder, kind: ObjectKind, id: u64, at: u64, detail: u64) {
     builder.ids.push(id)
     builder.positions.push(at.to_u32())
-    builder.details.push(detail)
-    builder.kinds.push(kind)
+    if kind == .PrimitiveArray {
+        builder.class_ids.push(id)
+        builder.tags.push(ELEMENT_TYPE | detail.to_u8())
+    } else {
+        builder.class_ids.push(detail)
+        builder.tags.push(kind_code(kind).to_u8())
+    }
 }
 
 pub fn ObjectTableBuilder.finish(move builder: ObjectTableBuilder, classes: ClassTable) -> ObjectTable {
-    let ObjectTableBuilder { ids, positions, details, kinds } = move builder
-    let places = ids.sorted_places()
-    let sorted_ids = SortedIds.from_places(ids, places)
-    let repeated_ids = settle_repeated_ids(sorted_ids, mut places, kinds)
-    let class_count: u32 = 0
-    let shapes = Vec.with_capacity<Shape>(places.len())
-    for place in places {
-        let i = place.to_u64()
-        let detail = match kinds[i] {
-            .PrimitiveArray => details.at(i).to_u32()
-            // Class objects come in the order of the class table.
-            .Class => {
-                class_count += 1
-                class_count - 1
+    // A dump can hold many millions of objects, so no second copy of a column is made here.
+    let ObjectTableBuilder { ids, positions, class_ids, tags } = move builder
+    // Most objects are of a few classes, so the last ones that were found are kept at hand.
+    let recent_ids = [0u64; 1024]
+    let recent_classes = [classes.find(0) ?? NONE; 1024]
+    let shapes = (move class_ids).into_numbers() { i, class_id =>
+        let tag = tags[i]
+        if (tag & ELEMENT_TYPE) != 0 {
+            shape_of(.PrimitiveArray, (tag & ~ELEMENT_TYPE).to_u32())
+        } else if tag == 0 {
+            // The number of the class is known once the objects are sorted.
+            shape_of(.Class, 0)
+        } else {
+            // Addresses are multiples of 8.
+            let slot = (class_id >> 3) % 1024
+            if recent_ids[slot] != class_id {
+                recent_ids[slot] = class_id
+                recent_classes[slot] = classes.find(class_id) ?? NONE
             }
-            .Instance | .ObjectArray => classes.find(details.at(i)) ?? NONE
+            (tag.to_u32() << 30) | (recent_classes[slot] & SHAPE_DETAIL)
         }
-        shapes.push(Shape.new(kinds[i], detail))
     }
-    let sorted_positions = Vec.with_capacity<u32>(places.len())
-    for place in places {
-        sorted_positions.push(positions[place.to_u64()])
+    let rows = ObjectRows { ids: move ids, positions: move positions, shapes: move shapes }
+    rows.sort(0, rows.ids.len(), .Id)
+    let repeated_ids = settle_repeated_ids(mut rows)
+    let ObjectRows { ids: sorted_ids, positions: sorted_positions, shapes: sorted_shapes } = move rows
+    // Class objects come in the order of the class table.
+    let class_count: u32 = 0
+    for shape in mut sorted_shapes {
+        if (shape >> 30) == 0 {
+            shape = shape_of(.Class, class_count)
+            class_count += 1
+        }
     }
     ObjectTable {
-        ids: move sorted_ids
+        ids: SortedIds.from_sorted(move sorted_ids)
         repeated_ids: move repeated_ids
         positions: move sorted_positions
-        shapes: move shapes
+        shapes: move sorted_shapes
     }
 }
 
-/// Sorts the places of objects with the same id by kind, and tells which of them Shark finds.
-priv fn settle_repeated_ids(ids: SortedIds, mut places: Vec<u32>, kinds: [ObjectKind]) -> Vec<RepeatedId> {
+/// Sorts the objects with the same id by kind, and tells which of them Shark finds.
+priv fn settle_repeated_ids(mut rows: ObjectRows) -> Vec<RepeatedId> {
+    let count = rows.ids.len()
     let repeated_ids: Vec<RepeatedId> = []
     let start: u64 = 0
-    while start < places.len() {
-        let end = ids.end_of_equal(start)
+    while start < count {
+        let end = start + 1
+        while end < count && rows.ids.key_at(end) == rows.ids.key_at(start) {
+            end += 1
+        }
         if end > start + 1 {
-            let of_id = places.view_of()[start..end].to_vec()
-            let next = start
-            for kind in OBJECT_KINDS {
-                for place in of_id {
-                    if kinds[place.to_u64()] == kind {
-                        places[next] = place
-                        next += 1
-                    }
-                }
-            }
+            rows.sort(start, end, .Kind)
             repeated_ids.push(RepeatedId { first: start.to_u32(), found: start.to_u32() })
         }
         start = end
@@ -207,24 +215,24 @@ priv fn settle_repeated_ids(ids: SortedIds, mut places: Vec<u32>, kinds: [Object
 
     // Shark searches among the objects of one kind, so their places are counted for each kind.
     let totals = [0u64; 4]
-    for kind in kinds {
-        totals[Shape.kind_code(kind)] += 1
+    for shape in rows.shapes {
+        totals[(shape >> 30).to_u64()] += 1
     }
     let seen = [0u64; 4]
     let next: u64 = 0
     for repeated in mut repeated_ids {
         let first = repeated.first.to_u64()
         while next < first {
-            seen[Shape.kind_code(kinds[places[next].to_u64()])] += 1
+            seen[(rows.shapes[next] >> 30).to_u64()] += 1
             next += 1
         }
-        let code = Shape.kind_code(kinds[places[first].to_u64()])
+        let code = rows.shapes[first] >> 30
         let end = first
-        while end < places.len() && ids.at(end) == ids.at(first) && Shape.kind_code(kinds[places[end].to_u64()]) == code {
+        while end < count && rows.ids.key_at(end) == rows.ids.key_at(first) && (rows.shapes[end] >> 30) == code {
             end += 1
         }
-        let before = seen[code]
-        let found = place_shark_finds(totals[code], before, before + end - first)
+        let before = seen[code.to_u64()]
+        let found = place_shark_finds(totals[code.to_u64()], before, before + end - first)
         repeated.found = (first + found - before).to_u32()
     }
     repeated_ids

@@ -17,12 +17,12 @@ priv struct StringKeys {
     value: FieldKey
 }
 
-priv fn find_string_keys(mut file: hprof.HeapFile, index: hprof.HeapIndex, mut keys: Vec<KeyedField>) -> StringKeys needs { std.sys.Fs } fails { hprof.DumpError } {
+priv fn find_string_keys(mut file: hprof.HeapFile, index: hprof.HeapIndex, mut lookups: ClassLookups) -> StringKeys needs { std.sys.Fs } fails { hprof.DumpError } {
     StringKeys {
-        class_name: find_name(mut file, index, "java.lang.String")?
-        count: find_key(mut file, index, mut keys, "java.lang.String", "count")?
-        offset: find_key(mut file, index, mut keys, "java.lang.String", "offset")?
-        value: find_key(mut file, index, mut keys, "java.lang.String", "value")?
+        class_name: find_name(mut file, index, mut lookups, "java.lang.String")?
+        count: find_key(mut file, index, mut lookups, "java.lang.String", "count")?
+        offset: find_key(mut file, index, mut lookups, "java.lang.String", "offset")?
+        value: find_key(mut file, index, mut lookups, "java.lang.String", "value")?
     }
 }
 
@@ -70,7 +70,7 @@ pub fn Heap.text_of(mut heap: Heap, instance: u32) -> Option<JavaText> needs { s
 pub fn Heap.read_text(mut heap: Heap, text: JavaText) -> str needs { std.sys.Fs } fails { HeapError } {
     let bytes = heap.element_bytes(text.array, text.from, text.end)?
     if text.array.element_type is .Byte {
-        return std.text.from_utf8_lossy(bytes)
+        return decode_utf8(bytes)
     }
     let read = ""
     for i in 0..bytes.len() / 2 {

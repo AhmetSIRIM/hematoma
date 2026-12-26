@@ -14,8 +14,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     let path = args[1]
     try {
-        let answer = answer_to(args[0], path)?
-        std.sys.Stdio.write_out(answer)?
+        write_answer(args[0], path)?
         0
     } catch {
         std.sys.IoError { kind, .. } => {
@@ -29,8 +28,12 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn answer_to(command: str, path: str) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+priv fn write_answer(command: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
     let dump = heap.Heap.open(path)?
     defer heap.Heap.close(move dump)
-    if command == "summary" { summary_of(dump.index) } else { leaking_text(mut dump)? }
+    if command == "summary" {
+        std.sys.Stdio.write_out(summary_of(dump.index))?
+    } else {
+        write_leaking(mut dump)?
+    }
 }

@@ -1,0 +1,165 @@
+namespace heap
+
+/// The place of the field by a walk over the class and its parents, field by field.
+fn walked_place(heap: Heap, class: u32, declaring: Name, field_name: u32) -> Option<FieldPlace> fails { HeapError } {
+    let offset: u32 = 0
+    let next: Option<u32> = .Some(class)
+    while next is .Some(current) {
+        let fields = heap.index.classes.fields(current)
+        let is_wanted = !fields.is_empty() && heap.has_name(current, declaring)?
+        for field in fields {
+            if field.name == hprof.NONE {
+                fail .NoName(heap.index.classes.id(current))
+            }
+            if is_wanted && field.name == field_name {
+                return .Some(FieldPlace { declaring: current, name: field_name, offset, value_type: field.value_type })
+            }
+            offset += field.value_type.size(heap.index.header.id_size).to_u32()
+        }
+        next = heap.parent(current)?
+    }
+    .None
+}
+
+fn walked_is_a(heap: Heap, class: u32, name: Name) -> bool fails { HeapError } {
+    let next: Option<u32> = .Some(class)
+    while next is .Some(current) {
+        if heap.has_name(current, name)? {
+            return true
+        }
+        next = heap.parent(current)?
+    }
+    false
+}
+
+/// Whether the parents of the class are all there, and all fields in it and in them have names.
+fn has_all_field_names(heap: Heap, class: u32) -> bool {
+    let next: Option<u32> = .Some(class)
+    while next is .Some(current) {
+        for field in heap.index.classes.fields(current) {
+            if field.name == hprof.NONE {
+                return false
+            }
+        }
+        if heap.index.classes.lacks_parent(current) {
+            return false
+        }
+        next = heap.index.classes.parent(current)
+    }
+    true
+}
+
+test "lookups give the same answers as a walk over the parents" {
+    let rng = std.rand.seeded(11)
+    let names = ["p.A", "p.B", "p.C", "p.D"]
+    let field_names = ["a", "b", "c"]
+    for round in 0..150u64 {
+        let sample = SampleHeap.new(if round % 2 == 0 { 4 } else { 8 })
+        for i in 0..names.len() {
+            sample.dump.text(300 + i, names[i])
+        }
+        for i in 0..field_names.len() {
+            sample.dump.text(400 + i, field_names[i])
+        }
+        // Without this, all but the shortest walks would soon meet a gap.
+        let has_gaps = round % 3 == 0
+        let count = 1 + rng.below(40)
+        for i in 0..count {
+            if !has_gaps || rng.below(12) != 0 {
+                sample.dump.class_name(0x100 + i, 300 + rng.below(4))
+            }
+        }
+        sample.dump.open_segment(0x1c)
+        for i in 0..count {
+            // Low numbers as parents give wide trees, high ones deep trees.
+            let parent = if i == 0 || rng.below(8) == 0 { 0 } else if round % 4 < 2 { 0x100 + i - 1 - rng.below(std.num.min(i, 3)) } else { 0x100 + rng.below(i) }
+            sample.dump.class_start(0x100 + i, if has_gaps && rng.below(15) == 0 { 0x9999 } else { parent }, 8)
+            sample.dump.bytes.push_u16_be(0)
+            let field_count = rng.below(4)
+            sample.dump.bytes.push_u16_be(field_count.to_u16())
+            for _ in 0..field_count {
+                sample.dump.id(if has_gaps && rng.below(15) == 0 { 999 } else { 400 + rng.below(3) })
+                sample.dump.bytes.push_byte([REFERENCE, BYTE, SHORT, INT, LONG][rng.below(5)])
+            }
+        }
+        // Room for the fields of an instance.
+        sample.dump.primitive_array(0x5000, BYTE, 4000, Vec.filled(4000, 0u8))
+        sample.dump.close_segment()
+        provide { std.sys.MemFs } {
+            sample.save("a.hprof")?
+            let heap = Heap.open("a.hprof")?
+            defer Heap.close(move heap)
+            for class in 0..heap.index.classes.len().to_u32() {
+                let is_whole = has_all_field_names(heap, class)
+                match try heap.places(class) {
+                    .Ok(places) => {
+                        assert is_whole
+                        let last_end: u64 = 0
+                        for place in places {
+                            assert place.offset.to_u64() == last_end
+                            last_end += place.value_type.size(heap.index.header.id_size)
+                        }
+                        assert last_end == heap.values_len(class)?
+                    }
+                    .Err(_) => assert !is_whole
+                }
+            }
+            for declaring in names {
+                let name = heap.name(declaring)?
+                for class in 0..heap.index.classes.len().to_u32() {
+                    assert (try heap.is_a(class, name)) == (try walked_is_a(heap, class, name))
+                }
+                for field_name in field_names {
+                    let key = heap.key(declaring, field_name)?
+                    let text = heap.index.texts.find_bytes(mut heap.file, field_name)? ?? hprof.NONE
+                    for class in 0..heap.index.classes.len().to_u32() {
+                        assert (try heap.place(class, key)) == (try walked_place(heap, class, name, text))
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "classes that share a slot in the table of last lookups cost little" {
+    let sample = SampleHeap.new(4)
+    sample.dump.text(800, "p.Wide")
+    sample.dump.text(801, "p.Leaf")
+    sample.dump.text(802, "a")
+    sample.dump.class_name(0x100_000, 800)
+    sample.dump.class_name(0x200_000 + KNOWN_PLACE_COUNT, 801)
+    sample.dump.open_segment(0x1c)
+    sample.dump.class_start(0x100_000, 0, 8)
+    sample.dump.bytes.push_u16_be(0)
+    sample.dump.bytes.push_u16_be(65_535)
+    for _ in 0..65_535 {
+        sample.dump.id(802)
+        sample.dump.bytes.push_byte(BYTE)
+    }
+    for i in 0..KNOWN_PLACE_COUNT {
+        sample.dump.plain_class(0x200_000 + i, 0x100_000)
+    }
+    // The last one has a field in front of the others.
+    sample.dump.class_start(0x200_000 + KNOWN_PLACE_COUNT, 0x100_000, 8)
+    sample.dump.bytes.push_u16_be(0)
+    sample.dump.bytes.push_u16_be(1)
+    sample.dump.id(802)
+    sample.dump.bytes.push_byte(BYTE)
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let gone = heap.key("p.Wide", "gone")?
+        let first = heap.index.classes.find(0x200_000) ?? hprof.NONE
+        let last = heap.index.classes.find(0x200_000 + KNOWN_PLACE_COUNT) ?? hprof.NONE
+        let own = heap.key("p.Wide", "a")?
+        for _ in 0..10 {
+            let places = [heap.place(first, own)?, heap.place(last, own)?]
+            assert [if place is .Some(found) { found.offset } else { hprof.NONE } for place in places] == [0, 1]
+        }
+        for _ in 0..400_000 {
+            assert heap.place(first, gone)?.is_none() && heap.place(last, gone)?.is_none()
+        }
+    }
+}

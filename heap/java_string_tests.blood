@@ -27,6 +27,8 @@ test "strings are read like in Shark" {
     let cases: Vec<StringCase> = [
         StringCase { fields: old.clone(), values: [("offset", 2), ("count", 3)], array_type: CHAR, bytes: abcdef.clone(), expected: .Some("cde") }
         StringCase { fields: old.clone(), values: [("offset", 4), ("count", 9)], array_type: CHAR, bytes: abcdef.clone(), expected: .Some("ef") }
+        StringCase { fields: old.clone(), values: [("offset", 0), ("count", 2)], array_type: CHAR, bytes: abcdef.clone(), expected: .Some("ab") }
+        StringCase { fields: old.clone(), values: [("offset", 6), ("count", 1)], array_type: CHAR, bytes: abcdef.clone(), expected: .Some("") }
         StringCase { fields: old.clone(), values: [("offset", 8), ("count", 1)], array_type: CHAR, bytes: abcdef.clone(), expected: .None }
         StringCase { fields: old.clone(), values: [("offset", minus_one), ("count", 2)], array_type: CHAR, bytes: abcdef.clone(), expected: .None }
         StringCase { fields: old.clone(), values: [("offset", 3), ("count", minus_one)], array_type: CHAR, bytes: abcdef.clone(), expected: .None }

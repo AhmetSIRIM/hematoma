@@ -71,7 +71,7 @@ test "a text is read from the file, and the last one with an id counts" {
     }
 }
 
-test "roots keep their kind and thread, in Shark's order" {
+test "roots keep their kind and thread, system classes first" {
     for id_size in [4u64, 8] {
         let roots = index_of(full_dump(id_size).bytes)?.roots
         let all = [roots.at(i) for i in 0..roots.len()]

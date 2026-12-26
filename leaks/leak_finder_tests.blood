@@ -43,6 +43,16 @@ fn saved_leaking_ids() -> Vec<u64> needs { std.sys.Fs } fails { heap.HeapError }
     [dump.id(object) for object in objects]
 }
 
+/// Adds references of LeakCanary that wait for these objects.
+fn watch(mut sample: heap.SampleHeap, objects: [u64]) {
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class(LEGACY_CLASS, "java.lang.ref.Reference", [("key", REFERENCE), ("name", REFERENCE)])
+    let key = sample.string("key")
+    for object in objects {
+        let _ = sample.instance(LEGACY_CLASS, [("referent", object), ("key", key)])
+    }
+}
+
 /// Why the dump cannot be searched, or an empty text when it can.
 fn failure(sample: heap.SampleHeap) -> str fails { std.sys.IoError } {
     provide { std.sys.MemFs } {
@@ -72,16 +82,25 @@ test "destroyed activities and contexts that lead to them are leaking" {
         // The window decides for these, but only an activity or a wrapper in it counts.
         let window = sample.instance("android.view.Window", [("mContext", dead)])
         let through_window = sample.instance(DECOR_CONTEXT, [("mBase", app), ("mPhoneWindow", window)])
+        let around_impl = sample.instance(DECOR_CONTEXT, [("mBase", base), ("mPhoneWindow", window)])
         let wrapped = sample.instance("android.view.Window", [("mContext", outer)])
         let through_wrapped = sample.instance(DECOR_CONTEXT, [("mBase", base), ("mPhoneWindow", wrapped)])
+        // The window decides against its base, a wrapper.
+        let plain_window = sample.instance("android.view.Window", [("mContext", base)])
+        let _ = sample.instance(DECOR_CONTEXT, [("mBase", inner), ("mPhoneWindow", plain_window)])
         // The base is an application, so the wrapper in the window is not followed.
         let _ = sample.instance(DECOR_CONTEXT, [("mBase", app), ("mPhoneWindow", wrapped)])
+        // The same with a service. It is alive, so that it does not count itself.
+        let service = sample.instance("p.Sync", [])
+        let _ = sample.instance(DECOR_CONTEXT, [("mBase", service), ("mPhoneWindow", wrapped)])
+        add_services(mut sample, [0, service])
         provide { std.sys.MemFs } {
-            assert leaking_ids(sample)? == [dead, inner, outer, of_dead, through_window, through_wrapped]
+            assert leaking_ids(sample)? == [dead, inner, outer, of_dead, through_window, around_impl, through_wrapped]
         }
     }
 }
 
+@timeout(ms: 40_000)
 test "wrappers in a loop or in a long chain come to an end" {
     let sample = android_sample(4)
     let loop_start = sample.next_id()
@@ -90,12 +109,34 @@ test "wrappers in a loop or in a long chain come to an end" {
     let _ = sample.instance(WRAPPER, [("mBase", loop_end)])
     let context = sample.instance("p.Main", [("mDestroyed", 1)])
     let expected: Vec<u64> = [context]
-    for _ in 0..3000 {
+    for _ in 0..30_000u64 {
         context = sample.instance(WRAPPER, [("mBase", context)])
         expected.push(context)
     }
     provide { std.sys.MemFs } {
         assert leaking_ids(sample)? == expected
+    }
+}
+
+test "many contexts at the end of a long chain of classes are judged in little time" {
+    let sample = android_sample(4)
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    sample.dump.text(800, "p.Link")
+    let parent = sample.class_id(WRAPPER)
+    for i in 0..9_000u64 {
+        sample.dump.class_name(0x100_000 + i, 800)
+    }
+    sample.dump.open_segment(0x1c)
+    for i in 0..9_000u64 {
+        sample.dump.plain_class(0x100_000 + i, if i == 0 { parent } else { 0x100_000 + i - 1 })
+    }
+    for i in 0..200_000u64 {
+        let base = if i % 2 == 0 { dead } else { 0 }
+        sample.dump.instance(0x200_000 + i, 0x100_000 + 8_999, [(base >> 24).to_u8(), (base >> 16).to_u8(), (base >> 8).to_u8(), base.to_u8()])
+    }
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)?.len() == 100_001
     }
 }
 
@@ -105,6 +146,30 @@ test "an activity of an old version does not tell that it is destroyed" {
     let _ = sample.class("android.app.Activity", WRAPPER, [])
     let activity = sample.instance("android.app.Activity", [])
     let _ = sample.instance(WRAPPER, [("mBase", activity)])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)?.is_empty()
+    }
+}
+
+test "a decor context without a field for its window is followed like any wrapper" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class(WRAPPER, OBJECT, [("mBase", REFERENCE)])
+    let _ = sample.class("android.app.Activity", WRAPPER, [("mDestroyed", BOOLEAN)])
+    let _ = sample.class(DECOR_CONTEXT, WRAPPER, [])
+    let dead = sample.instance("android.app.Activity", [("mDestroyed", 1)])
+    let inner = sample.instance(WRAPPER, [("mBase", dead)])
+    let around = sample.instance(DECOR_CONTEXT, [("mBase", inner)])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == [dead, inner, around]
+    }
+}
+
+test "an editor without its view and a window root without its context say nothing" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("android.view.ViewRootImpl", OBJECT, [("mView", REFERENCE)])
+    let _ = sample.instance("android.view.ViewRootImpl", [("mView", 0x1010)])
+    let _ = sample.class("android.widget.Editor", OBJECT, [])
+    let _ = sample.instance("android.widget.Editor", [])
     provide { std.sys.MemFs } {
         assert leaking_ids(sample)?.is_empty()
     }
@@ -152,7 +217,9 @@ test "a service that is not a value in the map of services is leaking" {
         let alive = sample.instance("p.Sync", [])
         let stopped = sample.instance("p.Sync", [])
         let key = sample.instance("p.Sync", [])
-        add_services(mut sample, [key, alive, 0, 0, stopped])
+        let others = [sample.instance("p.Sync", []) for _ in 0..3]
+        // The map is in no order.
+        add_services(mut sample, [key, others[2], 0, alive, 0, others[1], 0, 0, 0, others[0], stopped])
         provide { std.sys.MemFs } {
             assert leaking_ids(sample)? == [stopped, key]
         }
@@ -263,6 +330,16 @@ test "objects that LeakCanary waits for are leaking" {
     }
 }
 
+test "a watched object is leaking without a look at the rules" {
+    let sample = android_sample(4)
+    // The rule for this class would fail, because the outer context is null.
+    let watched = [sample.instance("android.app.ContextImpl", []) for _ in 0..4]
+    watch(mut sample, [watched[2], watched[0], watched[3], watched[1]])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == watched
+    }
+}
+
 test "references of old LeakCanary versions always count" {
     for class in [CURRENT_CLASS, LEGACY_CLASS] {
         let sample = heap.SampleHeap.new(4)
@@ -309,4 +386,97 @@ test "a gap above a class matters only when no rule finds the object before" {
     sample.dump.instance(0x20, 0x5555, b"")
     sample.dump.close_segment()
     assert failure(sample)? == "the class of object 20 is not in the heap dump"
+}
+
+/// A dump with a class that has a gap, which is the base of a context.
+fn sample_with_gap(has_name: bool, parent: str) -> heap.SampleHeap {
+    let sample = android_sample(4)
+    let class_id: u64 = 0x700_000
+    if has_name {
+        sample.dump.text(700, "p.Gap")
+        sample.dump.class_name(class_id, 700)
+    }
+    let parent_id = if parent.is_empty() { 0x5555 } else { sample.class_id(parent) }
+    sample.dump.open_segment(0x1c)
+    sample.dump.plain_class(class_id, parent_id)
+    sample.dump.instance(0x700_010, class_id, [])
+    sample.dump.close_segment()
+    let _ = sample.instance(WRAPPER, [("mBase", 0x700_010)])
+    // No rule is tried for a watched object, so the context meets the gap first.
+    watch(mut sample, [0x700_010])
+    sample
+}
+
+test "a context whose class has a gap stops the search" {
+    assert failure(sample_with_gap(false, OBJECT))? == "class 700000 or one of its fields has no name"
+    assert failure(sample_with_gap(true, ""))? == "the parent of class 700000 is not in the heap dump"
+    assert failure(sample_with_gap(true, OBJECT))?.is_empty()
+}
+
+test "a class without a name stops the search although its parent has a rule" {
+    let sample = android_sample(4)
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    // Views have the first rule, and this one would be leaking.
+    sample.dump.open_segment(0x1c)
+    sample.dump.plain_class(0x700_000, sample.class_id("android.view.View"))
+    sample.dump.instance(0x700_010, 0x700_000, [])
+    let len_at = sample.dump.bytes.len() - 4
+    for value in [0u64, dead, 0, 0] {
+        sample.dump.id(value)
+    }
+    sample.dump.bytes.put_u32_be(len_at, 16)
+    sample.dump.close_segment()
+    assert failure(sample)? == "class 700000 or one of its fields has no name"
+}
+
+test "a reference that is empty does not make the object with the id 0 leaking" {
+    let sample = heap.SampleHeap.new(4)
+    let watched = sample.instance(OBJECT, [])
+    sample.instance_with_id(0, OBJECT, [])
+    watch(mut sample, [0, watched])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == [watched]
+    }
+}
+
+test "an instance without a class is no reference of LeakCanary" {
+    let sample = heap.SampleHeap.new(4)
+    sample.dump.open_segment(0x1c)
+    sample.dump.instance(0x700_010, 0x5555, [])
+    sample.dump.close_segment()
+    // Watched, because the rules cannot judge an instance without a class.
+    watch(mut sample, [0x700_010])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == [0x700_010]
+    }
+}
+
+test "a referent that is no reference stops the search" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", INT)])
+    let _ = sample.class(LEGACY_CLASS, "java.lang.ref.Reference", [("key", REFERENCE)])
+    let key = sample.string("key")
+    let reference = sample.instance(LEGACY_CLASS, [("referent", 5), ("key", key)])
+    assert failure(sample)? == "field java.lang.ref.Reference.referent of object ${heap.hex(reference)} is not a reference"
+}
+
+test "a parent that is missing above a context does not stop the rules for contexts" {
+    let sample = heap.SampleHeap.new(4)
+    // Known to the sample, but not in the heap dump.
+    sample.classes.push(heap.SampleClass { id: 0x5555, name: "p.Missing", parent: "", fields: [] })
+    let _ = sample.class("android.view.View", "p.Missing", [("mParent", REFERENCE), ("mContext", REFERENCE), ("mAttachInfo", REFERENCE), ("mWindowAttachCount", INT)])
+    let _ = sample.class("android.widget.Editor", "android.view.View", [("mTextView", REFERENCE)])
+    let _ = sample.class("android.app.Activity", "android.widget.Editor", [("mDestroyed", BOOLEAN)])
+    let _ = sample.class("android.app.Service", "android.app.Activity", [])
+    // Each rule before the one that finds the manager applies to one of its parents.
+    let _ = sample.class("android.app.ApplicationContextManager", "android.app.Service", [("mContext", REFERENCE)])
+    let _ = sample.class("android.app.ContextImpl", OBJECT, [("mOuterContext", REFERENCE)])
+    let other = sample.instance(OBJECT, [])
+    let dead = sample.instance("android.app.Activity", [("mContext", other), ("mDestroyed", 1)])
+    let context = sample.instance("android.app.ContextImpl", [("mOuterContext", dead)])
+    let manager = sample.instance("android.app.ApplicationContextManager", [("android.view.View.mContext", other), ("android.app.ApplicationContextManager.mContext", context)])
+    add_services(mut sample, [0, manager])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == [dead, context, manager]
+    }
 }
