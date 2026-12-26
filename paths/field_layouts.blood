@@ -152,11 +152,16 @@ priv fn FieldLayouts.list_fields(mut layouts: FieldLayouts, heap: heap.Heap, cla
     let fields: Vec<LayoutField> = []
     // Fields with the same name stay in the order of the file.
     let order: Vec<u64> = []
+    let needed_len = layouts.by_class[class.to_u64()].needed_len
     let next = layouts.lineages.of(class).referring
     while next != hprof.NONE {
         let declaring = next
         let offset = (layouts.lineages.of(class).values_len - layouts.lineages.of(declaring).values_len).to_u32()
         for field in classes.fields(declaring) {
+            if offset >= needed_len {
+                // Many classes can share a parent with a long row of numbers after its last reference.
+                break
+            }
             if field.value_type is .Reference {
                 let of_name = known.find_index { m => m.field == field.name }
                 let matcher = if field.name == hprof.NONE { NAMELESS } else if of_name is .Some(i) { known[i].matcher } else { hprof.NONE }
