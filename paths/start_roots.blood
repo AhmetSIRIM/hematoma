@@ -77,13 +77,14 @@ priv fn kind_rank(kind: hprof.RootKind) -> u64 {
 
 /// Where the names of the classes of the roots are in the order of Java.
 priv struct RootClassNames {
-    /// For each class, and after them for each type of primitive arrays.
+    /// For the number of each name, and after them for each type of primitive arrays.
     ranks: Vec<u32>
 }
 
 pub fn RootClassNames.of(mut heap: heap.Heap, objects: [u32]) -> RootClassNames needs { std.sys.Fs } fails { heap.HeapError } {
-    let ranks = Vec.filled(heap.index.classes.len() + 9, hprof.NONE)
+    let ranks = Vec.filled(heap.index.texts.len() + 9, hprof.NONE)
     let places: Vec<u64> = []
+    // Many classes can share a name, so each name is read once.
     let texts: Vec<str> = []
     for i in 0..objects.len() {
         if objects[i] == hprof.NONE {
@@ -107,8 +108,8 @@ priv fn RootClassNames.rank(names: RootClassNames, heap: heap.Heap, object: u32)
     names.ranks[name_place(heap, object)?]
 }
 
-priv fn name_place(heap: heap.Heap, object: u32) -> u64 fails { heap.HeapError } {
-    if heap.index.objects.element_type(object) is .Some(element_type) {
+priv fn name_place(dump: heap.Heap, object: u32) -> u64 fails { heap.HeapError } {
+    if dump.index.objects.element_type(object) is .Some(element_type) {
         let place = match element_type {
             .Reference => 0
             .Boolean => 1
@@ -120,7 +121,8 @@ priv fn name_place(heap: heap.Heap, object: u32) -> u64 fails { heap.HeapError }
             .Int => 7
             .Long => 8
         }
-        return heap.index.classes.len() + place
+        return dump.index.texts.len() + place
     }
-    heap.class_of(object)?.to_u64()
+    let class = dump.class_of(object)?
+    if dump.index.classes.name(class) is .Some(name) { name.to_u64() } else { fail heap.HeapError.NoName(dump.index.classes.id(class)) }
 }
