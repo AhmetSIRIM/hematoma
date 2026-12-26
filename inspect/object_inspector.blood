@@ -13,6 +13,7 @@ pub struct ObjectInspector {
     /// The indexes of the references, in ascending order of the ids they refer to.
     priv by_referent: Vec<u32>
     priv anonymous: AnonymousClasses
+    priv names: SimpleNames
     priv contexts: leaks.AndroidContexts
     priv lifecycles: leaks.LifecycleStates
     priv components: ComponentInspector
@@ -41,6 +42,7 @@ pub fn ObjectInspector.new(mut heap: heap.Heap, move references: Vec<leaks.Keyed
         references: move references
         by_referent: move by_referent
         anonymous: AnonymousClasses.new(mut heap)?
+        names: SimpleNames.new()
         contexts: leaks.AndroidContexts.new(mut heap)?
         lifecycles: leaks.LifecycleStates.new(mut heap)?
         components: ComponentInspector.new(mut heap)?
@@ -133,7 +135,7 @@ priv fn ObjectInspector.run(mut inspector: ObjectInspector, mut heap: heap.Heap,
         .ContextFields => {
             inspector.components.add_context_fields(mut heap, mut inspector.contexts, mut inspector.profiles, instance, mut findings)?
         }
-        .ContextWrapper => inspector.components.add_wrapper(mut heap, mut inspector.contexts, instance, mut findings)?
+        .ContextWrapper => inspector.components.add_wrapper(mut heap, mut inspector.names, mut inspector.contexts, instance, mut findings)?
         .ApplicationContextManager => inspector.components.add_context_manager(mut heap, instance, mut findings)?
         .ContextImpl => inspector.components.add_context_impl(mut heap, instance, mut findings)?
         .Dialog => inspector.windows.add_dialog(mut heap, instance, mut findings)?
@@ -144,7 +146,7 @@ priv fn ObjectInspector.run(mut inspector: ObjectInspector, mut heap: heap.Heap,
         .SupportFragment => inspector.fragments.add_support_fragment(mut heap, instance, mut findings)?
         .AndroidXFragment => inspector.fragments.add_androidx_fragment(mut heap, inspector.lifecycles, instance, mut findings)?
         .LifecycleRegistry => add_lifecycle_registry(mut heap, inspector.lifecycles, instance, mut findings)?
-        .LoadedApk => inspector.receivers.add_receivers(mut heap, instance, mut findings)?
+        .LoadedApk => inspector.receivers.add_receivers(mut heap, mut inspector.names, instance, mut findings)?
         .MortarPresenter => inspector.mortar.add_presenter(mut heap, instance, mut findings)?
         .MortarScope => inspector.mortar.add_scope(mut heap, instance, mut findings)?
         .Coordinator => inspector.mortar.add_coordinator(mut heap, instance, mut findings)?
@@ -153,7 +155,7 @@ priv fn ObjectInspector.run(mut inspector: ObjectInspector, mut heap: heap.Heap,
         .Animator => inspector.animators.add_listeners(mut heap, instance, mut findings)?
         .ObjectAnimator => inspector.animators.add_object_animator(mut heap, instance, mut findings)?
         .Binder => {
-            let name = simple_class_name(mut heap, instance)?
+            let name = inspector.names.of(mut heap, heap.class_of(instance)?)?
             findings.label(binder_label(name))?
         }
     }
@@ -165,9 +167,4 @@ priv fn binder_label(name: str) -> str {
     text.push("that's most likely the root cause of this leak. Make it static. If $name is an Android Framework class, ")
     text.push("file a ticket here: https://issuetracker.google.com/issues/new?component=192705")
     text
-}
-
-/// The name of the class of an instance without the packages.
-priv fn simple_class_name(mut dump: heap.Heap, instance: u32) -> str needs { std.sys.Fs } fails { heap.HeapError } {
-    heap.simple_name(dump.class_name_of(instance)?).clone()
 }

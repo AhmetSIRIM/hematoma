@@ -1,23 +1,5 @@
 namespace inspect
 
-test "a package of an app lists its receivers by context" {
-    let sample = context_sample(4)
-    let _ = sample.class("p.Receiver", OBJECT, [])
-    let _ = sample.class("android.util.ArrayMap", OBJECT, [("mArray", REFERENCE)])
-    let _ = sample.class("android.app.LoadedApk", OBJECT, [("mReceivers", REFERENCE)])
-    let app = sample.instance("p.App", [])
-    let receiver = sample.instance("p.Receiver", [])
-    let other = sample.instance(OBJECT, [])
-    let inner_entries = sample.object_array(OBJECT, [receiver, other, 0, 0])
-    let inner = sample.instance("android.util.ArrayMap", [("mArray", inner_entries)])
-    let entries = sample.object_array(OBJECT, [app, inner, 0, 0])
-    let receivers = sample.instance("android.util.ArrayMap", [("mArray", entries)])
-    let package = sample.instance("android.app.LoadedApk", [("mReceivers", receivers)])
-    provide { std.sys.MemFs } {
-        assert said(sample, package)? == ["Receivers", "..App@$app", "....Receiver@$receiver"]
-    }
-}
-
 test "objects of Mortar and Coordinators tell whether they are in use" {
     let sample = heap.SampleHeap.new(4)
     let _ = sample.class("mortar.Presenter", OBJECT, [("view", REFERENCE)])

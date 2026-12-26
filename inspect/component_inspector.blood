@@ -95,8 +95,8 @@ priv fn ComponentInspector.add_context_field(components: ComponentInspector, mut
     findings.label(text)?
 }
 
-pub fn ComponentInspector.add_wrapper(components: ComponentInspector, mut heap: heap.Heap, mut contexts: leaks.AndroidContexts, wrapper: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
-    let name = simple_class_name(mut heap, wrapper)?
+pub fn ComponentInspector.add_wrapper(components: ComponentInspector, mut heap: heap.Heap, mut names: SimpleNames, mut contexts: leaks.AndroidContexts, wrapper: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let name = names.of(mut heap, heap.class_of(wrapper)?)?
     let .Some(component) = contexts.component(mut heap, wrapper)? else {
         findings.label("$name does not wrap a known Android context")?
         return

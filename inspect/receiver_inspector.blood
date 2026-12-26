@@ -1,26 +1,89 @@
 namespace inspect
 
 /// Lists the broadcast receivers that an app has registered.
-@derive(Copy)
+///
+/// Android keeps them in a map from contexts to maps with the receivers. What was read of a map is
+/// kept, because a damaged dump can share one large map between many objects.
 struct ReceiverInspector {
     receivers: heap.FieldKey
     map_entries: heap.FieldKey
+    /// For the array of an outer map, the index in `known_lines`.
+    lines_of: Map<u32, u64>
+    known_lines: Vec<Result<Vec<ReceiverLine>, heap.HeapError>>
+    known_line_count: u64
+    /// For the array of an inner map, the index in `known_receivers`.
+    receivers_of: Map<u32, u64>
+    known_receivers: Vec<Result<Vec<u32>, heap.HeapError>>
+}
+
+/// A line of the list, with the instance that it names.
+@derive(Copy)
+priv enum ReceiverLine {
+    Context { instance: u32 }
+    Receiver { instance: u32 }
 }
 
 pub fn ReceiverInspector.new(mut heap: heap.Heap) -> ReceiverInspector needs { std.sys.Fs } fails { heap.HeapError } {
     ReceiverInspector {
         receivers: heap.key("android.app.LoadedApk", "mReceivers")?
         map_entries: heap.key("android.util.ArrayMap", "mArray")?
+        lines_of: Map.new()
+        known_lines: []
+        known_line_count: 0
+        receivers_of: Map.new()
+        known_receivers: []
     }
 }
 
 /// Adds a label for each context with receivers, followed by one for each of them.
-pub fn ReceiverInspector.add_receivers(inspector: ReceiverInspector, mut heap: heap.Heap, loaded_apk: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+pub fn ReceiverInspector.add_receivers(mut inspector: ReceiverInspector, mut heap: heap.Heap, mut names: SimpleNames, loaded_apk: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     let map = heap.need_instance(loaded_apk, inspector.receivers)?
-    let contexts = inspector.entries(mut heap, map)?
-    let has_title = false
-    // The receivers of a map that comes again would be repeated labels.
-    let listed: Set<u64> = Set.new()
+    let place = inspector.lines(mut heap, mut names, map)?
+    let lines = match inspector.known_lines[place] {
+        .Ok(known) => known
+        .Err(why) => fail why.clone()
+    }
+    if lines.is_empty() {
+        return
+    }
+    findings.label("Receivers")?
+    for line in lines {
+        let (dots, instance) = match line {
+            .Context(context) => ("..", context)
+            .Receiver(receiver) => ("....", receiver)
+        }
+        findings.label("$dots${names.of(mut heap, heap.class_of(instance)?)?}@${heap.signed_id(instance)}")?
+    }
+}
+
+/// The place of the lines for an outer map in `known_lines`.
+priv fn ReceiverInspector.lines(mut inspector: ReceiverInspector, mut heap: heap.Heap, mut names: SimpleNames, map: u32) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
+    let entries = inspector.entries(mut heap, map)?
+    if inspector.lines_of.get_cloned(entries) is .Some(place) {
+        return place
+    }
+    // The lines of different maps can repeat each other, so they may not all fit in memory.
+    if inspector.known_line_count > heap.index.objects.len() {
+        inspector.lines_of = Map.new()
+        inspector.known_lines = []
+        inspector.known_line_count = 0
+    }
+    let read = try inspector.read_lines(mut heap, mut names, map, entries)
+    if read is .Ok(lines) {
+        inspector.known_line_count += lines.len()
+    }
+    inspector.lines_of.insert(entries, inspector.known_lines.len())
+    inspector.known_lines.push(move read)
+    inspector.known_lines.len() - 1
+}
+
+/// The lines for the entries of an outer map, each of them once. Fails when one cannot be printed.
+priv fn ReceiverInspector.read_lines(mut inspector: ReceiverInspector, mut heap: heap.Heap, mut names: SimpleNames, map: u32, entries: u32) -> Vec<ReceiverLine> needs { std.sys.Fs } fails { heap.HeapError } {
+    let lines: Vec<ReceiverLine> = []
+    let .Some(contexts) = heap.array(entries)? else { return lines }
+    let listed_contexts: Set<u32> = Set.new()
+    let listed_maps: Set<u64> = Set.new()
+    let listed_receivers: Set<u32> = Set.new()
     // In the array of a map, keys and values take turns.
     for i in 0..(contexts.len + 1) / 2 {
         let key = heap.element(contexts, 2 * i)?
@@ -34,34 +97,62 @@ pub fn ReceiverInspector.add_receivers(inspector: ReceiverInspector, mut heap: h
         let .Some(receiver_map) = heap.target_instance(value)? else {
             fail heap.wrong_field(map, inspector.map_entries, "a map from contexts to maps")
         }
-        let receivers = inspector.entries(mut heap, receiver_map)?
+        let place = inspector.receivers_in(mut heap, receiver_map)?
         let .Some(context) = heap.target_instance(key)? else {
             fail heap.wrong_field(map, inspector.map_entries, "a map from contexts to maps")
         }
-        if !has_title {
-            has_title = true
-            findings.label("Receivers")?
+        if listed_contexts.insert(context) {
+            names.check(mut heap, heap.class_of(context)?)?
+            lines.push(.Context(context))
         }
-        findings.label("..${short_text(mut heap, context)?}")?
-        if !listed.insert(receivers.at) {
+        if !listed_maps.insert(place) {
             continue
         }
-        for j in 0..(receivers.len + 1) / 2 {
-            if heap.target_instance(heap.element(receivers, 2 * j)?)? is .Some(receiver) {
-                findings.label("....${short_text(mut heap, receiver)?}")?
+        match inspector.known_receivers[place] {
+            .Ok(receivers) => {
+                for receiver in receivers {
+                    if listed_receivers.insert(receiver) {
+                        names.check(mut heap, heap.class_of(receiver)?)?
+                        lines.push(.Receiver(receiver))
+                    }
+                }
             }
+            .Err(why) => fail why.clone()
         }
     }
+    lines
 }
 
-priv fn ReceiverInspector.entries(inspector: ReceiverInspector, mut heap: heap.Heap, map: u32) -> heap.Array needs { std.sys.Fs } fails { heap.HeapError } {
-    let .Some(entries) = heap.target_object_array(heap.need(map, inspector.map_entries)?)? else {
-        fail heap.wrong_field(map, inspector.map_entries, "a reference to an object array")
+/// The place of the receivers in an inner map in `known_receivers`.
+priv fn ReceiverInspector.receivers_in(mut inspector: ReceiverInspector, mut heap: heap.Heap, map: u32) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
+    let entries = inspector.entries(mut heap, map)?
+    if inspector.receivers_of.get_cloned(entries) is .Some(place) {
+        return place
     }
-    entries
+    let read = try read_receivers(mut heap, entries)
+    inspector.receivers_of.insert(entries, inspector.known_receivers.len())
+    inspector.known_receivers.push(move read)
+    inspector.known_receivers.len() - 1
 }
 
-priv fn short_text(mut heap: heap.Heap, instance: u32) -> str needs { std.sys.Fs } fails { heap.HeapError } {
-    let name = simple_class_name(mut heap, instance)?
-    "$name@${heap.signed_id(instance)}"
+/// The instances among the keys of a map, each of them once.
+priv fn read_receivers(mut heap: heap.Heap, entries: u32) -> Vec<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let found: Vec<u32> = []
+    let .Some(array) = heap.array(entries)? else { return found }
+    let listed: Set<u32> = Set.new()
+    for i in 0..(array.len + 1) / 2 {
+        if heap.target_instance(heap.element(array, 2 * i)?)? is .Some(receiver) && listed.insert(receiver) {
+            found.push(receiver)
+        }
+    }
+    found
+}
+
+/// The object array with the entries of a map.
+priv fn ReceiverInspector.entries(inspector: ReceiverInspector, mut heap: heap.Heap, map: u32) -> u32 needs { std.sys.Fs } fails { heap.HeapError } {
+    let field = heap.need(map, inspector.map_entries)?
+    if heap.target(field)? is .Some(entries) && heap.index.objects.kind(entries) is .ObjectArray {
+        return entries
+    }
+    fail heap.wrong_field(map, inspector.map_entries, "a reference to an object array")
 }
