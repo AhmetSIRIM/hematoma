@@ -1,5 +1,8 @@
 namespace report
 
+/// The largest whole number that every reader of JSON keeps exact.
+const MAX_JSON_NUMBER: u64 = 9_007_199_254_740_991
+
 /// Writes JSON piece by piece, without line breaks or colour. It is all ASCII: other characters are
 /// written as codes, so that no control character reaches a terminal and no program has to guess the
 /// encoding.
@@ -62,6 +65,11 @@ pub fn JsonOutput.key(mut json: JsonOutput, name: str) needs { std.sys.Stdio } f
 pub fn JsonOutput.text_field(mut json: JsonOutput, name: str, text: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
     json.key(name)?
     json.text(text)?
+}
+
+/// A number of bytes, which stops at the largest number that all readers can keep.
+pub fn JsonOutput.bytes_field(mut json: JsonOutput, name: str, bytes: u64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    json.number_field(name, std.num.min(bytes, MAX_JSON_NUMBER).to_i64())?
 }
 
 pub fn JsonOutput.number_field(mut json: JsonOutput, name: str, number: i64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {

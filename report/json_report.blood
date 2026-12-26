@@ -3,9 +3,6 @@ namespace report
 /// Goes up when a field changes its meaning or goes away. New fields do not count.
 const JSON_FORMAT_VERSION: i64 = 1
 
-/// The largest whole number that every reader of JSON keeps exact.
-const MAX_JSON_NUMBER: u64 = 9_007_199_254_740_991
-
 /// Writes the whole result with all traces as one line of JSON. `version` is that of hematoma.
 /// `report/JSON.md` tells what each field means.
 pub fn Analysis.write_json(analysis: Analysis, file_name: str, version: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
@@ -146,7 +143,7 @@ priv fn Analysis.write_json_labels(analysis: Analysis, mut json: JsonOutput, not
 }
 
 priv fn write_json_size(mut json: JsonOutput, bytes: u64, count: u64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
-    json.number_field("retainedBytes", std.num.min(bytes, MAX_JSON_NUMBER).to_i64())?
+    json.bytes_field("retainedBytes", bytes)?
     json.number_field("retainedObjectCount", count.to_i64())?
 }
 

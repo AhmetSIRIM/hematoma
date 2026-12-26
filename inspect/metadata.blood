@@ -23,9 +23,8 @@ pub struct HeapMetadata {
     pub primitive_array_count: u64
     pub object_array_count: u64
     pub thread_count: u64
-    /// Bytes of all objects without the headers of arrays. Like in Shark, the sum wraps around at 32
-    /// bits.
-    pub heap_bytes: i32
+    /// Bytes of all objects without the headers of arrays.
+    pub heap_bytes: heap.ByteCount
     /// `None` when the heap dump has no class for bitmaps.
     pub bitmaps: Option<BitmapTotals>
     /// Those that have a name.
@@ -68,7 +67,7 @@ pub fn read_metadata(mut heap: heap.Heap, references: [leaks.KeyedReference]) ->
     }
 }
 
-/// The lines that Shark prints, in its order.
+/// The lines that Shark prints, in its order. Its sums of bytes wrap around at 32 bits.
 pub fn HeapMetadata.entries(metadata: HeapMetadata) -> Vec<MetadataEntry> {
     let entries: Vec<MetadataEntry> = [
         MetadataEntry { key: "Build.VERSION.SDK_INT", value: "${metadata.sdk}" }
@@ -80,13 +79,13 @@ pub fn HeapMetadata.entries(metadata: HeapMetadata) -> Vec<MetadataEntry> {
         MetadataEntry { key: "Primitive array count", value: "${metadata.primitive_array_count}" }
         MetadataEntry { key: "Object array count", value: "${metadata.object_array_count}" }
         MetadataEntry { key: "Thread count", value: "${metadata.thread_count}" }
-        MetadataEntry { key: "Heap total bytes", value: "${metadata.heap_bytes}" }
+        MetadataEntry { key: "Heap total bytes", value: "${metadata.heap_bytes.wrapped.to_i32()}" }
     ]
     if metadata.bitmaps is .Some(bitmaps) {
         entries.push(MetadataEntry { key: "Bitmap count", value: "${bitmaps.count}" })
-        entries.push(MetadataEntry { key: "Bitmap total bytes", value: "${bitmaps.bytes}" })
+        entries.push(MetadataEntry { key: "Bitmap total bytes", value: "${bitmaps.bytes.wrapped.to_i32()}" })
         entries.push(MetadataEntry { key: "Large bitmap count", value: "${bitmaps.large_count}" })
-        entries.push(MetadataEntry { key: "Large bitmap total bytes", value: "${bitmaps.large_bytes}" })
+        entries.push(MetadataEntry { key: "Large bitmap total bytes", value: "${bitmaps.large_bytes.wrapped.to_i32()}" })
     }
     for i in 0..metadata.databases.len() {
         let state = if metadata.databases[i].is_open { "open" } else { "closed" }
@@ -159,7 +158,7 @@ priv fn thread_count(heap: heap.Heap) -> u64 {
     ids.len()
 }
 
-priv fn heap_bytes(mut heap: heap.Heap) -> i32 needs { std.sys.Fs } fails { heap.HeapError } {
+priv fn heap_bytes(mut heap: heap.Heap) -> heap.ByteCount needs { std.sys.Fs } fails { heap.HeapError } {
     let sum: u64 = 0
     for i in 0..heap.index.objects.len() {
         let object = i.to_u32()
@@ -172,7 +171,8 @@ priv fn heap_bytes(mut heap: heap.Heap) -> i32 needs { std.sys.Fs } fails { heap
             }
         }
     }
-    sum.to_i32()
+    let bytes: heap.ByteCount = .of(sum)
+    bytes
 }
 
 priv fn read_databases(mut heap: heap.Heap) -> Vec<Database> needs { std.sys.Fs } fails { heap.HeapError } {

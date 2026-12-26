@@ -14,7 +14,7 @@ time.
 | `unreachableObjects` | leaking objects without a path from a GC root |
 | `metadata` | facts about the device, the app and the heap, see below |
 
-`retainedBytes` is never negative and stops at 9007199254740991. The text report shows the numbers of Shark, which
+Numbers of bytes are never negative and stop at 9007199254740991. The text report shows the numbers of Shark, which
 wrap around at 32 bits, so it can differ above 2 GB.
 
 A leak is a group of traces with the same cause:
@@ -57,7 +57,7 @@ A reference:
 | `name` | the field, or the place or key; `null` for a local variable |
 | `isSuspect` | whether it can be the cause of the leak |
 
-The metadata has the numbers of the text report, where sums of bytes wrap around at 32 bits like in Shark:
+The metadata has the facts at the end of the text report:
 
 | Field | Value |
 |---|---|

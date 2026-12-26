@@ -89,8 +89,8 @@ test "the numbers of a leak are sums that never wrap around" {
 test "metadata that is known has fixed names and numbers" {
     let metadata = inspect.HeapMetadata {
         sdk: 34, manufacturer: "m\"", leak_canary_version: .Some("2.14"), process_name: .Some("p.app"), class_count: 1
-        instance_count: 2, primitive_array_count: 3, object_array_count: 4, thread_count: 5, heap_bytes: -6
-        bitmaps: .Some(inspect.BitmapTotals { count: 7, bytes: 8, large_count: 9, large_bytes: 10 })
+        instance_count: 2, primitive_array_count: 3, object_array_count: 4, thread_count: 5, heap_bytes: heap.ByteCount.of(4_294_967_290)
+        bitmaps: .Some(inspect.BitmapTotals { count: 7, bytes: heap.ByteCount.of(3_000_000_000), large_count: 9, large_bytes: heap.ByteCount.of(std.u64.MAX) })
         databases: [inspect.Database { name: "a.db", is_open: true }, inspect.Database { name: "b.db", is_open: false }], cleared_count: 11
     }
     provide { std.sys.Stdio.Capture } {
@@ -99,8 +99,8 @@ test "metadata that is known has fixed names and numbers" {
         JsonOutput.finish(move json)?
         let expected = """
 {"sdkInt":34,"manufacturer":"m\\"","leakCanaryVersion":"2.14","processName":"p.app","classCount":1,"instanceCount":2,
-"primitiveArrayCount":3,"objectArrayCount":4,"threadCount":5,"heapTotalBytes":-6,"bitmapCount":7,"bitmapTotalBytes":8,
-"largeBitmapCount":9,"largeBitmapTotalBytes":10,"databases":[{"name":"a.db","isOpen":true},{"name":"b.db","isOpen":false}],
+"primitiveArrayCount":3,"objectArrayCount":4,"threadCount":5,"heapTotalBytes":4294967290,"bitmapCount":7,"bitmapTotalBytes":3000000000,
+"largeBitmapCount":9,"largeBitmapTotalBytes":9007199254740991,"databases":[{"name":"a.db","isOpen":true},{"name":"b.db","isOpen":false}],
 "retainedYetClearedCount":11}
 """
         assert std.sys.Stdio.Capture.stdout_text()? == "${expected.replace("\n", "")}\n"

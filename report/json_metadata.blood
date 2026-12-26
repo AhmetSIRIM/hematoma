@@ -12,12 +12,12 @@ pub fn write_json_metadata(mut json: JsonOutput, metadata: inspect.HeapMetadata)
     json.number_field("primitiveArrayCount", metadata.primitive_array_count.to_i64())?
     json.number_field("objectArrayCount", metadata.object_array_count.to_i64())?
     json.number_field("threadCount", metadata.thread_count.to_i64())?
-    json.number_field("heapTotalBytes", metadata.heap_bytes.to_i64())?
+    json.bytes_field("heapTotalBytes", metadata.heap_bytes.exact)?
     if metadata.bitmaps is .Some(bitmaps) {
         json.number_field("bitmapCount", bitmaps.count.to_i64())?
-        json.number_field("bitmapTotalBytes", bitmaps.bytes.to_i64())?
+        json.bytes_field("bitmapTotalBytes", bitmaps.bytes.exact)?
         json.number_field("largeBitmapCount", bitmaps.large_count.to_i64())?
-        json.number_field("largeBitmapTotalBytes", bitmaps.large_bytes.to_i64())?
+        json.bytes_field("largeBitmapTotalBytes", bitmaps.large_bytes.exact)?
     } else {
         for name in ["bitmapCount", "bitmapTotalBytes", "largeBitmapCount", "largeBitmapTotalBytes"] {
             json.null_field(name)?
