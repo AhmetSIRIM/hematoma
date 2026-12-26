@@ -93,3 +93,26 @@ test "only a string has a text" {
         assert !heap.is_text(text, "DESTROYEE")? && !heap.is_text(text, "DESTROYE")?
     }
 }
+
+test "the heap counts how much text was read" {
+    let sample = SampleHeap.new(4)
+    let string = sample.string("DESTROYED")
+    let bytes = sample.primitive_array(BYTE, 5, std.bytes.of_str("caf\u{e9}"))
+    let of_bytes = sample.instance("java.lang.String", [("value", bytes), ("count", 4)])
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        for (id, len) in [(string, 9u64), (of_bytes, 5)] {
+            let .Some(text) = heap.text(Value { bits: id, value_type: .Reference })? else { fail std.NotFound {} }
+            let before = heap.text_len_read
+            let _ = heap.read_text(text)?
+            assert heap.text_len_read - before == len
+        }
+        let object = heap.index.objects.find(string) ?? hprof.NONE
+        let class = heap.class_of(object)?
+        let before = heap.text_len_read
+        let name = heap.class_name(class)?
+        assert heap.text_len_read - before == name.len()
+    }
+}
