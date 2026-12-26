@@ -57,3 +57,16 @@ test "a lookup among no ids or one id works" {
     assert one.find(9) == .Some(0)
     assert one.find(8).is_none() && one.find(10).is_none()
 }
+
+test "sorting distinct ids gives Shark's order without repeats" {
+    for id_size in [4u64, 8] {
+        let ids = mixed_ids(id_size)
+        let column = column_of(ids, id_size)
+        let sorted = SortedIds.from_places(column, column.last_places(column.sorted_places()))
+        column.sort_distinct()
+        assert column.len() == sorted.len()
+        for i in 0..sorted.len() {
+            assert column.at(i) == sorted.at(i)
+        }
+    }
+}

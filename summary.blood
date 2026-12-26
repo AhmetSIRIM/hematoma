@@ -8,7 +8,7 @@ pub fn summary_of(index: hprof.HeapIndex) -> str {
     text.push("Primitive arrays: ${index.objects.count(.PrimitiveArray)}\n")
     text.push("GC roots: ${index.roots.len()}\n")
     for kind in hprof.ROOT_KINDS {
-        let count = index.roots.count { root => root.kind == kind }
+        let count = index.roots.count(kind)
         if count > 0 {
             text.push("  ${kind.name()}: $count\n")
         }
