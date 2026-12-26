@@ -349,3 +349,13 @@ test "a class whose fields need more room than the file has is refused" {
         assert message_of(try heap.places(class)) == expected
     }
 }
+
+@timeout(ms: 5_000)
+test "the simple name does not cost a walk over long packages" {
+    let name = "${"p".repeat(1_000_000)}.Item"
+    let len: u64 = 0
+    for _ in 0..20_000 {
+        len += simple_name(name).len()
+    }
+    assert len == 80_000
+}

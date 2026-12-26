@@ -49,11 +49,9 @@ pub fn Heap.class_name(mut heap: Heap, class: u32) -> str needs { std.sys.Fs } f
 
 /// The part of the name after the packages.
 pub fn simple_name(name: str) -> str {
-    let start: u64 = 0
-    for i in 0..name.len() {
-        if name.byte(i) == '.' {
-            start = i + 1
-        }
+    let start = name.len()
+    while start > 0 && name.byte(start - 1) != '.' {
+        start -= 1
     }
     name[start..]
 }
