@@ -10,12 +10,16 @@ const ARRAY: str = "java.lang.Object[]"
 
 /// A dump of a Samsung phone with SDK 30.
 fn phone_sample(id_size: u64) -> heap.SampleHeap {
+    sample_of(id_size, "samsung", "R1", 30)
+}
+
+fn sample_of(id_size: u64, manufacturer: str, build_id: str, sdk: u64) -> heap.SampleHeap {
     let sample = heap.SampleHeap.new(id_size)
     let _ = sample.class(ARRAY, OBJECT, [])
-    let maker = sample.string("samsung")
-    let build = sample.string("R1")
+    let maker = sample.string(manufacturer)
+    let build = sample.string(build_id)
     let _ = sample.class_with_statics("android.os.Build", OBJECT, [], [("MANUFACTURER", REFERENCE, maker), ("ID", REFERENCE, build)])
-    let _ = sample.class_with_statics(r"android.os.Build$VERSION", OBJECT, [], [("SDK_INT", INT, 30)])
+    let _ = sample.class_with_statics(r"android.os.Build$VERSION", OBJECT, [], [("SDK_INT", INT, sdk)])
     let _ = sample.class("p.Item", OBJECT, [])
     let _ = sample.class("p.Pair", OBJECT, [("a", REFERENCE), ("b", REFERENCE)])
     sample
@@ -52,6 +56,16 @@ fn raw_instance(mut sample: heap.SampleHeap, class: str, values: [u8]) -> u64 {
 fn root(mut sample: heap.SampleHeap, tag: u8, id: u64, extra: u64) {
     sample.dump.open_segment(0x1c)
     sample.dump.root(tag, id, extra)
+    sample.dump.close_segment()
+}
+
+/// A root that belongs to the thread with this number.
+fn root_of_thread(mut sample: heap.SampleHeap, tag: u8, id: u64, thread: u32) {
+    sample.dump.open_segment(0x1c)
+    sample.dump.bytes.push_byte(tag)
+    sample.dump.id(id)
+    sample.dump.bytes.push_u32_be(thread)
+    sample.dump.bytes.push_u32_be(0)
     sample.dump.close_segment()
 }
 
