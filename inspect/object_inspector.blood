@@ -64,7 +64,7 @@ pub fn ObjectInspector.inspect(mut inspector: ObjectInspector, mut heap: heap.He
         .Instance => inspector.inspect_instance(mut heap, object, mut findings)?
         .ObjectArray | .PrimitiveArray => {}
     }
-    (move findings).finish()
+    (move findings).finish()?
 }
 
 /// Says that LeakCanary watched the object, once for each reference to it.

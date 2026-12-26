@@ -136,17 +136,42 @@ test "a class with a gap above it fails for its instances only" {
 
 test "more text about one object than fits in memory is refused" {
     let findings = FindingsDraft.new(0x1230)
-    let text = "x".repeat(MAX_TEXT_LEN / 4)
-    for _ in 0..4 {
-        findings.label(text.clone())?
+    let text = "x".repeat(MAX_TEXT_LEN / 2)
+    findings.label("a$text")?
+    let refused = (try findings.leaking("b$text")).is_err()
+    assert refused
+}
+
+test "more text is refused at the end when it hides behind a repeat" {
+    let findings = FindingsDraft.new(0x1230)
+    let text = "x".repeat(MAX_TEXT_LEN / 2)
+    for prefix in ["a", "a", "b"] {
+        findings.label("$prefix$text")?
     }
-    assert (try findings.leaking("y")).is_err()
+    assert (try (move findings).finish()).is_err()
+}
+
+test "a text that comes again does not count against the limit" {
+    let findings = FindingsDraft.new(0x1230)
+    let text = "x".repeat(MAX_TEXT_LEN / 4)
+    for _ in 0..9 {
+        findings.label(text.clone())?
+        findings.leaking(text.clone())?
+        findings.not_leaking(text.clone())?
+    }
+    let found = (move findings).finish()?
+    assert (found.labels.len(), found.leaking_reasons.len(), found.not_leaking_reasons.len()) == (1, 1, 1)
 }
 
 test "a text that comes twice is listed once" {
     let findings = FindingsDraft.new(1)
     for text in ["b", "a", "b", "c", "a"] {
         findings.label(text.clone())?
+        findings.leaking(text.clone())?
+        findings.not_leaking(text.clone())?
     }
-    assert (move findings).finish().labels == ["b", "a", "c"]
+    let found = (move findings).finish()?
+    assert found.labels == ["b", "a", "c"]
+    assert found.leaking_reasons == ["b", "a", "c"]
+    assert found.not_leaking_reasons == ["b", "a", "c"]
 }

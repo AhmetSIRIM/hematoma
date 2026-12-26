@@ -17,45 +17,68 @@ pub fn ObjectFindings.is_empty(findings: ObjectFindings) -> bool {
     findings.labels.is_empty() && findings.leaking_reasons.is_empty() && findings.not_leaking_reasons.is_empty()
 }
 
-/// The most bytes of text about one object. A damaged dump can name one long text many times, which
-/// would fill the memory.
+/// The most bytes of different texts about one object. A damaged dump can name one long text many
+/// times, which would fill the memory.
 const MAX_TEXT_LEN: u64 = 67_108_864
+
+/// The most bytes with all repeats. They take no memory, but time.
+const MAX_REPEATED_LEN: u64 = 1_073_741_824
 
 /// Collects the findings of all inspectors about one object.
 struct FindingsDraft {
     object_id: u64
-    text_len: u64
     findings: ObjectFindings
+    /// Bytes of all texts so far.
+    added_len: u64
+    /// Where `added_len` calls for the next search for repeats. Rarely, because it takes time.
+    next_search: u64
 }
 
 pub fn FindingsDraft.new(object_id: u64) -> FindingsDraft {
     FindingsDraft {
         object_id
-        text_len: 0
         findings: ObjectFindings { labels: [], leaking_reasons: [], not_leaking_reasons: [] }
+        added_len: 0
+        next_search: MAX_TEXT_LEN
     }
 }
 
-priv fn FindingsDraft.count(mut draft: FindingsDraft, text: str) fails { heap.HeapError } {
-    draft.text_len += text.len()
-    if draft.text_len > MAX_TEXT_LEN {
+priv fn FindingsDraft.count(mut draft: FindingsDraft, len: u64) fails { heap.HeapError } {
+    draft.added_len += len
+    if draft.added_len > MAX_REPEATED_LEN {
+        fail .TooMuchText(draft.object_id)
+    }
+    if draft.added_len > draft.next_search {
+        draft.drop_repeats()?
+        draft.next_search = draft.added_len + MAX_TEXT_LEN
+    }
+}
+
+priv fn FindingsDraft.drop_repeats(mut draft: FindingsDraft) fails { heap.HeapError } {
+    let kept_len = drop_repeated(mut draft.findings.labels)
+    kept_len += drop_repeated(mut draft.findings.leaking_reasons)
+    kept_len += drop_repeated(mut draft.findings.not_leaking_reasons)
+    if kept_len > MAX_TEXT_LEN {
         fail .TooMuchText(draft.object_id)
     }
 }
 
 pub fn FindingsDraft.label(mut draft: FindingsDraft, move text: str) fails { heap.HeapError } {
-    draft.count(text)?
+    let len = text.len()
     draft.findings.labels.push(text)
+    draft.count(len)?
 }
 
 pub fn FindingsDraft.leaking(mut draft: FindingsDraft, move text: str) fails { heap.HeapError } {
-    draft.count(text)?
+    let len = text.len()
     draft.findings.leaking_reasons.push(text)
+    draft.count(len)?
 }
 
 pub fn FindingsDraft.not_leaking(mut draft: FindingsDraft, move text: str) fails { heap.HeapError } {
-    draft.count(text)?
+    let len = text.len()
     draft.findings.not_leaking_reasons.push(text)
+    draft.count(len)?
 }
 
 /// Adds all findings about another object, each with the prefix in front.
@@ -71,28 +94,30 @@ pub fn FindingsDraft.add_from(mut draft: FindingsDraft, other: ObjectFindings, p
     }
 }
 
-pub fn FindingsDraft.finish(move draft: FindingsDraft) -> ObjectFindings {
+pub fn FindingsDraft.finish(move draft: FindingsDraft) -> ObjectFindings fails { heap.HeapError } {
+    draft.drop_repeats()?
     let FindingsDraft { findings, .. } = move draft
-    drop_repeated(mut findings.labels)
-    drop_repeated(mut findings.leaking_reasons)
-    drop_repeated(mut findings.not_leaking_reasons)
     findings
 }
 
-/// Keeps the first of each text.
-priv fn drop_repeated(mut texts: Vec<str>) {
-    if texts.len() < 2 {
-        return
+/// Keeps the first of each text and returns the bytes of those.
+priv fn drop_repeated(mut texts: Vec<str>) -> u64 {
+    if texts.len() > 1 {
+        let places = [i for i in 0..texts.len()]
+        places.sort_by { a, b => if texts[a] == texts[b] { a.cmp(b) } else { texts[a].cmp(texts[b]) } }
+        let is_repeated = Vec.filled(texts.len(), false)
+        for i in 1..places.len() {
+            is_repeated[places[i]] = texts[places[i]] == texts[places[i - 1]]
+        }
+        let i: u64 = 0
+        texts.retain { _ =>
+            i += 1
+            !is_repeated[i - 1]
+        }
     }
-    let places = [i for i in 0..texts.len()]
-    places.sort_by { a, b => if texts[a] == texts[b] { a.cmp(b) } else { texts[a].cmp(texts[b]) } }
-    let is_repeated = Vec.filled(texts.len(), false)
-    for i in 1..places.len() {
-        is_repeated[places[i]] = texts[places[i]] == texts[places[i - 1]]
+    let len: u64 = 0
+    for text in texts {
+        len += text.len()
     }
-    let i: u64 = 0
-    texts.retain { _ =>
-        i += 1
-        !is_repeated[i - 1]
-    }
+    len
 }

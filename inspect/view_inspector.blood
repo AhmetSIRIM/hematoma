@@ -88,7 +88,7 @@ pub fn ViewInspector.add_editor(mut views: ViewInspector, mut heap: heap.Heap, m
     }
     let of_view = FindingsDraft.new(heap.id(view))
     views.add_view(mut heap, mut contexts, view, mut of_view)?
-    findings.add_from((move of_view).finish(), "Editor#mTextView: ")?
+    findings.add_from((move of_view).finish()?, "Editor#mTextView: ")?
 }
 
 /// The last view on the way over the parents, and its parent of another kind or `NONE`.
