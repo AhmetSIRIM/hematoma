@@ -3,42 +3,97 @@ namespace hprof
 /// Stands for "no such object, class or text" where an index is expected.
 pub const NONE: u32 = 4_294_967_295
 
-/// A list of ids that takes as many bytes per id as the heap dump does.
+/// A list of ids in 4 bytes each, or in 8 bytes when they do not fit.
+///
+/// The ids of a heap dump are addresses. Even when they have 8 bytes, they are usually multiples of
+/// 8 and not far from each other, so their distance from a lower address fits in 4 bytes.
 pub struct IdColumn {
     priv id_size: u64
-    /// Filled when an id has 4 bytes.
+    /// How many ids there is room for from the start.
+    priv room: u64
+    /// Whether an id did not fit, so that all of them are in `wide`.
+    priv is_wide: bool
+    /// The distance of the rank of each id from `base`, without its lowest `shift` bits.
     priv narrow: Vec<u32>
-    /// Filled when an id has 8 bytes.
+    /// The rank of each id.
     priv wide: Vec<u64>
+    priv base: u64
+    priv shift: u64
 }
 
 pub fn IdColumn.with_capacity(id_size: u64, count: u64) -> IdColumn {
-    if id_size == 4 {
-        IdColumn { id_size, narrow: Vec.with_capacity(count), wide: [] }
-    } else {
-        IdColumn { id_size, narrow: [], wide: Vec.with_capacity(count) }
-    }
-}
-
-@inline
-pub fn IdColumn.push(mut ids: IdColumn, id: u64) {
-    if ids.id_size == 4 { ids.narrow.push(id.to_u32()) } else { ids.wide.push(id) }
-}
-
-@inline
-pub fn IdColumn.at(ids: IdColumn, i: u64) -> u64 {
-    if ids.id_size == 4 { ids.narrow[i].to_u64() } else { ids.wide[i] }
-}
-
-pub fn IdColumn.len(ids: IdColumn) -> u64 {
-    ids.narrow.len() + ids.wide.len()
+    IdColumn { id_size, room: count, is_wide: false, narrow: Vec.with_capacity(count), wide: [], base: 0, shift: 0 }
 }
 
 /// A number that grows with the id. Shark compares ids as signed numbers, so an id with the
 /// highest bit set comes before the others. The order of our objects follows Shark's.
 @inline
-priv fn rank_key(id: u64, id_size: u64) -> u64 {
+priv fn rank_of(id: u64, id_size: u64) -> u64 {
     if id_size == 4 { id ^ 0x8000_0000 } else { id ^ 0x8000_0000_0000_0000 }
+}
+
+@inline
+pub fn IdColumn.push(mut ids: IdColumn, id: u64) {
+    if !ids.is_wide {
+        if ids.id_size == 8 && ids.narrow.is_empty() {
+            ids.choose_base(id)
+        }
+        if ids.key_of(id) is .Some(key) {
+            ids.narrow.push(key.to_u32())
+            return
+        }
+        ids.widen()
+    }
+    ids.wide.push(rank_of(id, ids.id_size))
+}
+
+/// Puts `first` in the middle of the ids that fit.
+priv fn IdColumn.choose_base(mut ids: IdColumn, first: u64) {
+    let rank = rank_of(first, 8)
+    ids.shift = if rank % 8 == 0 { 3 } else { 0 }
+    let half = 0x8000_0000u64 << ids.shift
+    ids.base = if rank < half { 0 } else { rank - half }
+}
+
+@inline(never)
+priv fn IdColumn.widen(mut ids: IdColumn) {
+    let wide = Vec.with_capacity<u64>(ids.room)
+    for key in ids.narrow {
+        wide.push(ids.base + (key.to_u64() << ids.shift))
+    }
+    ids.wide = move wide
+    ids.narrow = []
+    ids.is_wide = true
+}
+
+@inline
+pub fn IdColumn.at(ids: IdColumn, i: u64) -> u64 {
+    let rank = if ids.is_wide { ids.wide[i] } else { ids.base + (ids.narrow[i].to_u64() << ids.shift) }
+    rank_of(rank, ids.id_size)
+}
+
+/// A number that grows with the id, to compare the ids of this column with each other.
+@inline
+fn IdColumn.key_at(ids: IdColumn, i: u64) -> u64 {
+    if ids.is_wide { ids.wide[i] } else { ids.narrow[i].to_u64() }
+}
+
+/// What `key_at` gives for `id`, or `None` when the id cannot be in the column.
+@inline
+priv fn IdColumn.key_of(ids: IdColumn, id: u64) -> Option<u64> {
+    let rank = rank_of(id, ids.id_size)
+    if ids.is_wide {
+        return .Some(rank)
+    }
+    if rank < ids.base {
+        return .None
+    }
+    let key = (rank - ids.base) >> ids.shift
+    if key > 0xffff_ffff || ids.base + (key << ids.shift) != rank { .None } else { .Some(key) }
+}
+
+pub fn IdColumn.len(ids: IdColumn) -> u64 {
+    ids.narrow.len() + ids.wide.len()
 }
 
 /// The places of the ids, from the lowest id to the highest. Equal ids keep their order.
@@ -47,16 +102,16 @@ pub fn IdColumn.sorted_places(ids: IdColumn) -> Vec<u32> {
     let count = ids.len()
     let keys = Vec.with_capacity<u64>(count)
     for i in 0..count {
-        keys.push((rank_key(ids.at(i), ids.id_size) << 32) | i)
+        keys.push((ids.key_at(i) << 32) | i)
     }
     keys.sort_u64()
     let places = places_in(keys)
-    if ids.id_size == 4 {
+    if !ids.is_wide {
         return places
     }
     keys.clear()
     for i in 0..count {
-        keys.push(((rank_key(ids.at(places[i].to_u64()), ids.id_size) >> 32) << 32) | i)
+        keys.push(((ids.key_at(places[i].to_u64()) >> 32) << 32) | i)
     }
     keys.sort_u64()
     for i in 0..count {
@@ -75,30 +130,21 @@ priv fn places_in(keys: [u64]) -> Vec<u32> {
 
 /// Sorts the ids in place, lowest first, and keeps one of each.
 pub fn IdColumn.sort_distinct(mut ids: IdColumn) {
-    for id in mut ids.narrow {
-        id = id ^ 0x8000_0000
-    }
     std.slice.sort_u32(mut ids.narrow)
     ids.narrow.dedup()
-    for id in mut ids.narrow {
-        id = id ^ 0x8000_0000
-    }
-    for id in mut ids.wide {
-        id = id ^ 0x8000_0000_0000_0000
-    }
     ids.wide.sort_u64()
     ids.wide.dedup()
-    for id in mut ids.wide {
-        id = id ^ 0x8000_0000_0000_0000
-    }
 }
 
 /// Keeps only the last of the places that hold the same id.
 pub fn IdColumn.last_places(ids: IdColumn, places: [u32]) -> Vec<u32> {
-    [
-        places[i] for i in 0..places.len()
-        if i + 1 == places.len() || ids.at(places[i].to_u64()) != ids.at(places[i + 1].to_u64())
-    ]
+    let last = Vec.with_capacity<u32>(places.len())
+    for i in 0..places.len() {
+        if i + 1 == places.len() || ids.key_at(places[i].to_u64()) != ids.key_at(places[i + 1].to_u64()) {
+            last.push(places[i])
+        }
+    }
+    last
 }
 
 /// Ids in ascending order, each found by its place in that order.
@@ -112,30 +158,34 @@ pub struct SortedIds {
 
 /// Takes the ids at `places`, which are in ascending order.
 pub fn SortedIds.from_places(ids: IdColumn, places: [u32]) -> SortedIds {
-    let count = places.len()
-    let sorted = IdColumn.with_capacity(ids.id_size, count)
+    let sorted = IdColumn.with_capacity(ids.id_size, places.len())
     for place in places {
         sorted.push(ids.at(place.to_u64()))
     }
+    SortedIds.from_sorted(move sorted)
+}
+
+/// Takes ids that are in ascending order.
+pub fn SortedIds.from_sorted(move ids: IdColumn) -> SortedIds {
+    let count = ids.len()
     if count == 0 {
-        return SortedIds { ids: sorted, bucket_starts: [0], shift: 0 }
+        return SortedIds { ids: move ids, bucket_starts: [0], shift: 0 }
     }
-    let lowest = rank_key(sorted.at(0), ids.id_size)
-    let span = rank_key(sorted.at(count - 1), ids.id_size) - lowest
+    let lowest = ids.key_at(0)
+    let span = ids.key_at(count - 1) - lowest
     let shift: u64 = 0
     while (span >> shift) > count {
         shift += 1
     }
-    let bucket_count = (span >> shift) + 1
-    let starts = Vec.with_capacity(bucket_count + 1)
+    let starts = Vec.with_capacity<u32>((span >> shift) + 2)
     for i in 0..count {
-        let bucket = (rank_key(sorted.at(i), ids.id_size) - lowest) >> shift
+        let bucket = (ids.key_at(i) - lowest) >> shift
         while starts.len() <= bucket {
             starts.push(i.to_u32())
         }
     }
     starts.push(count.to_u32())
-    SortedIds { ids: sorted, bucket_starts: starts, shift }
+    SortedIds { ids: move ids, bucket_starts: starts, shift }
 }
 
 pub fn SortedIds.len(sorted: SortedIds) -> u64 {
@@ -152,9 +202,8 @@ pub fn SortedIds.find(sorted: SortedIds, id: u64) -> Option<u32> {
     if sorted.len() == 0 {
         return .None
     }
-    let size = sorted.ids.id_size
-    let key = rank_key(id, size)
-    let lowest = rank_key(sorted.at(0), size)
+    let .Some(key) = sorted.ids.key_of(id) else { return .None }
+    let lowest = sorted.ids.key_at(0)
     if key < lowest {
         return .None
     }
@@ -168,27 +217,26 @@ pub fn SortedIds.find(sorted: SortedIds, id: u64) -> Option<u32> {
     let high = end
     while low < high {
         let middle = (low + high) / 2
-        if rank_key(sorted.at(middle), size) < key {
+        if sorted.ids.key_at(middle) < key {
             low = middle + 1
         } else {
             high = middle
         }
     }
-    if low < end && sorted.at(low) == id { .Some(low.to_u32()) } else { .None }
+    if low < end && sorted.ids.key_at(low) == key { .Some(low.to_u32()) } else { .None }
 }
 
 /// The place after the last id that is equal to the one at `first`.
 pub fn SortedIds.end_of_equal(sorted: SortedIds, first: u64) -> u64 {
     let low = first + 1
-    if low == sorted.len() || sorted.at(low) != sorted.at(first) {
+    if low == sorted.len() || sorted.ids.key_at(low) != sorted.ids.key_at(first) {
         return low
     }
-    let size = sorted.ids.id_size
-    let key = rank_key(sorted.at(first), size)
+    let key = sorted.ids.key_at(first)
     let high = sorted.len()
     while low < high {
         let middle = (low + high) / 2
-        if rank_key(sorted.at(middle), size) == key {
+        if sorted.ids.key_at(middle) == key {
             low = middle + 1
         } else {
             high = middle

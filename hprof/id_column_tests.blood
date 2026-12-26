@@ -21,6 +21,63 @@ fn column_of(ids: [u64], id_size: u64) -> IdColumn {
     column
 }
 
+/// Ids 8 apart, like the addresses of objects, in no order.
+fn near_ids(count: u64) -> Vec<u64> {
+    [0x70_0000_0000 + ((i * 7919) % count) * 8 for i in 0..count]
+}
+
+test "ids of 8 bytes that are close to each other take 4 bytes" {
+    let addresses = column_of(near_ids(1000), 8)
+    let counted = column_of([1, 2, 3, 0x7fff_ffff], 8)
+    assert !addresses.is_wide && !counted.is_wide
+    for i in 0..1000u64 {
+        assert addresses.at(i) == near_ids(1000)[i]
+    }
+    assert [counted.at(i) for i in 0..4u64] == [1, 2, 3, 0x7fff_ffff]
+}
+
+test "ids up to 16 GiB from the first one fit in 4 bytes" {
+    let first: u64 = 0x70_0000_0000
+    let reach = 1u64 << 34
+    let column = column_of([first, first - reach, first + reach - 8], 8)
+    assert !column.is_wide
+    assert [column.at(i) for i in 0..3u64] == [first, first - reach, first + reach - 8]
+    assert column_of([first, first - reach - 8], 8).is_wide
+    assert column_of([first, first + reach], 8).is_wide
+}
+
+test "an id that does not fit in 4 bytes widens the column and changes nothing else" {
+    // Not a multiple of 8, too low, too high, below zero.
+    for odd in [0x70_0000_0004u64, 0, 0x7fff_ffff_ffff_fff8, 0xffff_ffff_ffff_fff8] {
+        for place in [0u64, 1, 500, 1000] {
+            let ids = near_ids(1000)
+            ids.push(odd)
+            ids.swap(place, 1000)
+            let column = column_of(ids, 8)
+            // When the first id is not a multiple of 8, the others do not need to be.
+            assert column.is_wide != (place == 0 && odd == 0x70_0000_0004)
+            for i in 0..ids.len() {
+                assert column.at(i) == ids[i]
+            }
+            let sorted = SortedIds.from_places(column, column.sorted_places())
+            for id in ids {
+                assert sorted.at((sorted.find(id) ?? NONE).to_u64()) == id
+                assert sorted.find(id + 1).is_none()
+            }
+        }
+    }
+}
+
+test "a lookup in ids of 4 bytes does not mistake an id that does not fit for one of them" {
+    let column = column_of(near_ids(1000), 8)
+    let sorted = SortedIds.from_places(column, column.sorted_places())
+    let id: u64 = 0x70_0000_0100
+    assert sorted.find(id) == .Some(32)
+    for far in [id + 1, id + 7, id + (1u64 << 35), id - (1u64 << 35), id + (1u64 << 63), id % (1u64 << 32), 0] {
+        assert sorted.find(far).is_none()
+    }
+}
+
 test "ids sort as signed numbers, and equal ones keep their order" {
     for id_size in [4u64, 8] {
         let ids = mixed_ids(id_size)
