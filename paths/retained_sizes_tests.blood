@@ -138,3 +138,21 @@ test "native memory needs a cleaner that refers to the object" {
         assert sizes_of(sample, [bitmap])? == [(INSTANCE, 1)]
     }
 }
+
+test "native memory needs the classes that Android uses for it" {
+    for (thunk_class, registry_class, size) in [(CLEANER_THUNK, ALLOCATION_REGISTRY, 100i32), ("p.Other", ALLOCATION_REGISTRY, 0), (CLEANER_THUNK, "p.Other", 0)] {
+        let sample = phone_sample(4)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+        let _ = sample.class(CLEANER, "java.lang.ref.Reference", [("thunk", REFERENCE)])
+        let _ = sample.class(CLEANER_THUNK, OBJECT, [(r"this$0", REFERENCE)])
+        let _ = sample.class(ALLOCATION_REGISTRY, OBJECT, [("size", LONG)])
+        // It has the same fields as each of them.
+        let _ = sample.class("p.Other", OBJECT, [("size", LONG), (r"this$0", REFERENCE)])
+        let bitmap = item(mut sample)
+        let registry = sample.instance(registry_class, [("size", 100)])
+        let thunk = sample.instance(thunk_class, [(r"this$0", registry)])
+        let _ = sample.instance(CLEANER, [("referent", bitmap), ("thunk", thunk)])
+        hold(mut sample, bitmap)
+        assert sizes_of(sample, [bitmap])? == [(INSTANCE + size, 1)]
+    }
+}

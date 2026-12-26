@@ -33,3 +33,17 @@ test "patterns read like in a report" {
     assert "$global" == "native global variable referencing a.B"
     assert "$local" == "local variable on thread main"
 }
+
+test "each version of Android has its own known references" {
+    let matchers = reference_matchers()
+    // From SDK 14 on.
+    let of_any_maker = [34u64, 39, 40, 40, 41, 42, 40, 40, 40, 34, 37, 34, 35, 35, 36, 35, 33, 33, 32, 33, 30, 28]
+    let of_samsung = [34u64, 39, 40, 40, 41, 53, 45, 45, 46, 41, 42, 37, 39, 40, 42, 39, 35, 34, 32, 33, 30, 28]
+    for i in 0..of_any_maker.len() {
+        for (maker, count) in [("", of_any_maker[i]), ("samsung", of_samsung[i])] {
+            let device = build(maker, "", 14 + i.to_i32())
+            let active = [1u64 for matcher in matchers if matcher.devices.any({ devices => devices.include(device) })]
+            assert active.len() == count
+        }
+    }
+}
