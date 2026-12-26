@@ -34,11 +34,12 @@ pub fn LeakGroups.add(mut groups: LeakGroups, move signature: str, matcher: Opti
     let place = groups.places.get_cloned(signature) ?? groups.leaks.len().to_u32()
     if place.to_u64() == groups.leaks.len() {
         groups.places.insert(signature.clone(), place)
-        groups.leaks.push(Leak { signature, matcher, traces: [], size: paths.RetainedSize { bytes: 0, count: 0 } })
+        groups.leaks.push(Leak { signature, matcher, traces: [], size: paths.RetainedSize { bytes: 0, exact_bytes: 0, count: 0 } })
     }
     let size = groups.leaks[place.to_u64()].size
     groups.leaks[place.to_u64()].size = paths.RetainedSize {
         bytes: size.bytes.wrapping_add(trace.size.bytes)
+        exact_bytes: size.exact_bytes.saturating_add(trace.size.exact_bytes)
         count: size.count.wrapping_add(trace.size.count)
     }
     groups.leaks[place.to_u64()].traces.push(trace)
@@ -66,11 +67,15 @@ pub fn LeakingSizes.new(steps: [TraceStep], statuses: PathStatuses, sizes: [Opti
 /// The size of the trace that ends at this step, whose object is leaking in any case.
 pub fn LeakingSizes.of_trace(leaking: LeakingSizes, end: u32, before: u32, own: Option<paths.RetainedSize>) -> TraceEnd {
     let above = if before == hprof.NONE { Option<paths.RetainedSize>.None } else { leaking.largest[before.to_u64()] }
-    TraceEnd { step: end, size: larger(above, own) ?? paths.RetainedSize { bytes: 0, count: 0 } }
+    TraceEnd { step: end, size: larger(above, own) ?? paths.RetainedSize { bytes: 0, exact_bytes: 0, count: 0 } }
 }
 
 priv fn larger(a: Option<paths.RetainedSize>, b: Option<paths.RetainedSize>) -> Option<paths.RetainedSize> {
     let .Some(first) = a else { return b }
     let .Some(second) = b else { return a }
-    .Some(paths.RetainedSize { bytes: std.num.max(first.bytes, second.bytes), count: std.num.max(first.count, second.count) })
+    .Some(paths.RetainedSize {
+        bytes: std.num.max(first.bytes, second.bytes)
+        exact_bytes: std.num.max(first.exact_bytes, second.exact_bytes)
+        count: std.num.max(first.count, second.count)
+    })
 }

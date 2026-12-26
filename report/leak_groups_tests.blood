@@ -58,8 +58,8 @@ test "a trace has the size of its largest leaking object, and sums wrap around" 
     provide { std.sys.Random.Fixed } {
         let groups = LeakGroups.new()?
         for _ in 0..2 {
-            groups.add("s", .None, TraceEnd { step: 0, size: paths.RetainedSize { bytes: 2_147_483_647, count: 1 } })
+            groups.add("s", .None, TraceEnd { step: 0, size: paths.RetainedSize { bytes: 2_147_483_647, exact_bytes: 2_147_483_647, count: 1 } })
         }
-        assert groups.leaks[0].size == paths.RetainedSize { bytes: -2, count: 2 }
+        assert groups.leaks[0].size == paths.RetainedSize { bytes: -2, exact_bytes: 4_294_967_294, count: 2 }
     }
 }

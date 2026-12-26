@@ -1,0 +1,18 @@
+namespace paths
+
+test "the exact number never wraps around, and the other one does like in Shark" {
+    let sum = ByteCount.of(0xffff_ffff)
+    sum.add(ByteCount.of(2))
+    assert sum == ByteCount { exact: 0x1_0000_0001, wrapped: 1 }
+    assert sum.times(3) == ByteCount { exact: 0x3_0000_0003, wrapped: 3 }
+    let most = ByteCount.of(std.u64.MAX)
+    assert most.times(2) == ByteCount { exact: std.u64.MAX, wrapped: 0xffff_fffe }
+    most.add(ByteCount.of(5))
+    assert most == ByteCount { exact: std.u64.MAX, wrapped: 4 }
+}
+
+test "a negative size takes nothing away" {
+    let sum = ByteCount.of(10)
+    sum.add(ByteCount.of_signed(-7))
+    assert sum == ByteCount { exact: 10, wrapped: 3 }
+}
