@@ -85,6 +85,18 @@ fn watch(mut sample: heap.SampleHeap, objects: [u64]) {
     }
 }
 
+test "a class name of the list stays on its line and cannot control a terminal" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("android.app.Fragment", "java.lang.Object", [("mFragmentManager", 2)])
+    let _ = sample.class("p.\u{1b}[2J\n\u{202e}A", "android.app.Fragment", [])
+    sample.instance_with_id(0x20, "p.\u{1b}[2J\n\u{202e}A", [])
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+        sample.save("a.hprof")?
+        assert run(["leaking", "a.hprof"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Leaking objects: 1\n20 p.\\u001b[2J\\u000a\\u202eA\n"
+    }
+}
+
 test "a primitive array in front of all others has a class name" {
     let sample = heap.SampleHeap.new(4)
     let bytes = sample.primitive_array(8, 1, b"a")
