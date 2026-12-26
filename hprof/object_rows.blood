@@ -1,0 +1,156 @@
+namespace hprof
+
+/// What is known about each object, one row per object.
+struct ObjectRows {
+    ids: IdColumn
+    positions: Vec<u32>
+    shapes: Vec<u32>
+}
+
+@derive(Copy)
+priv struct Row {
+    id_key: u64
+    position: u32
+    shape: u32
+}
+
+@derive(Copy, Eq)
+enum RowOrder {
+    Id
+    /// By kind, and then by place in the file. Only for rows with the same id.
+    Kind
+}
+
+/// The most rows that are sorted with a copy of them. Few enough that the copy is small and that
+/// the number of a row fits in 16 bits.
+const COPIED_ROWS: u64 = 0x1_0000
+
+/// Few enough that the places where the buckets grow stay in the cache.
+const BUCKET_COUNT: u64 = 256
+
+@inline
+priv fn Row.key(row: Row, order: RowOrder) -> u64 {
+    match order {
+        .Id => row.id_key
+        .Kind => ((row.shape >> 30).to_u64() << 32) | row.position.to_u64()
+    }
+}
+
+@inline
+priv fn ObjectRows.key(rows: ObjectRows, i: u64, order: RowOrder) -> u64 {
+    match order {
+        .Id => rows.ids.key_at(i)
+        .Kind => rows.at(i).key(order)
+    }
+}
+
+@inline
+priv fn ObjectRows.at(rows: ObjectRows, i: u64) -> Row {
+    Row { id_key: rows.ids.key_at(i), position: rows.positions[i], shape: rows.shapes[i] }
+}
+
+@inline
+priv fn ObjectRows.set(mut rows: ObjectRows, i: u64, row: Row) {
+    rows.ids.set_key(i, row.id_key)
+    rows.positions[i] = row.position
+    rows.shapes[i] = row.shape
+}
+
+/// Sorts the rows from `first` up to `end`.
+///
+/// A sorted copy of all rows next to them would double the memory. So each row moves to the bucket
+/// for the upper bits of its key, and each bucket is then sorted by the bits below, until it is
+/// small enough to copy. That takes a few levels at most, whatever the keys are.
+fn ObjectRows.sort(mut rows: ObjectRows, first: u64, end: u64, order: RowOrder) {
+    if end - first < 2 {
+        return
+    }
+    let lowest = rows.key(first, order)
+    let highest = lowest
+    let before = lowest
+    let is_sorted = true
+    for i in first + 1..end {
+        let key = rows.key(i, order)
+        lowest = std.num.min(lowest, key)
+        highest = std.num.max(highest, key)
+        is_sorted = is_sorted && before <= key
+        before = key
+    }
+    if is_sorted {
+        return
+    }
+    let span = highest - lowest
+    // 48 bits are left for the key next to the number of the row.
+    if end - first <= COPIED_ROWS && span < 0x1_0000_0000_0000 {
+        rows.sort_copied(first, end, order, lowest)
+        return
+    }
+    let shift: u64 = 0
+    while (span >> shift) >= BUCKET_COUNT {
+        shift += 1
+    }
+    let start = first
+    for bucket_end in rows.spread(first, end, order, lowest, shift) {
+        rows.sort(start, bucket_end, order)
+        start = bucket_end
+    }
+}
+
+priv fn ObjectRows.sort_copied(mut rows: ObjectRows, first: u64, end: u64, order: RowOrder, lowest: u64) {
+    let keys = Vec.with_capacity<u64>(end - first)
+    for i in first..end {
+        keys.push(((rows.key(i, order) - lowest) << 16) | (i - first))
+    }
+    keys.sort_u64()
+    if order == .Id {
+        for i in 0..keys.len() {
+            rows.ids.set_key(first + i, lowest + (keys[i] >> 16))
+        }
+    }
+    reorder(mut rows.positions, first, keys)
+    reorder(mut rows.shapes, first, keys)
+}
+
+/// Puts the values from `first` on in the order that the lowest 16 bits of the keys give.
+priv fn reorder(mut values: Vec<u32>, first: u64, keys: [u64]) {
+    let copy = values.view_of()[first..first + keys.len()].to_vec()
+    for i in 0..keys.len() {
+        values[first + i] = copy[keys[i] & 0xffff]
+    }
+}
+
+/// Moves each row to its bucket, and returns where the buckets end.
+priv fn ObjectRows.spread(mut rows: ObjectRows, first: u64, end: u64, order: RowOrder, lowest: u64, shift: u64) -> [u64; 256] {
+    let counts = [0u64; 256]
+    for i in first..end {
+        counts[(rows.key(i, order) - lowest) >> shift] += 1
+    }
+    // Where the next row of each bucket goes.
+    let next = [0u64; 256]
+    let ends = [0u64; 256]
+    let at = first
+    for bucket in 0..BUCKET_COUNT {
+        next[bucket] = at
+        at += counts[bucket]
+        ends[bucket] = at
+    }
+    for bucket in 0..BUCKET_COUNT {
+        while next[bucket] < ends[bucket] {
+            // Puts the row where it belongs and goes on with the row that was there, until one
+            // belongs here.
+            let row = rows.at(next[bucket])
+            let wanted = (row.key(order) - lowest) >> shift
+            while wanted != bucket {
+                let place = next[wanted]
+                next[wanted] += 1
+                let there = rows.at(place)
+                rows.set(place, row)
+                row = there
+                wanted = (row.key(order) - lowest) >> shift
+            }
+            rows.set(next[bucket], row)
+            next[bucket] += 1
+        }
+    }
+    ends
+}
