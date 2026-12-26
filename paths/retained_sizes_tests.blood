@@ -94,7 +94,8 @@ test "strings and arrays of wrapped values count with all that is inside" {
     let _ = sample.class("java.lang.Integer[]", OBJECT, [])
     let text = sample.string("hello")
     let of_text = sample.instance("java.lang.String", [("value", text)])
-    let texts = sample.object_array("java.lang.Integer[]", [0, text, text])
+    // All count like the first one.
+    let texts = sample.object_array("java.lang.Integer[]", [0, text, sample.string("a longer one")])
     let of_texts = sample.instance("java.lang.String", [("value", texts)])
     let nested = sample.object_array("java.lang.Integer[]", [texts, texts, texts])
     let wide = sample.object_array("java.lang.Integer[]", [sample.class_id("p.Item"), 0])
