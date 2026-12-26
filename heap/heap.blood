@@ -7,14 +7,18 @@ namespace heap
 pub linear struct Heap {
     pub file: hprof.HeapFile
     pub index: hprof.HeapIndex
-    /// What each `FieldKey` stands for.
-    priv keys: Vec<KeyedField>
+    priv lookups: ClassLookups
     priv known_places: Vec<KnownPlace>
-    /// The place of a field in the instances of a class, by class and key.
-    priv places_by_class: Map<(u32, u32), KnownPlace>
-    /// Whether a class or one of its parents has a name.
-    priv known_kinships: Map<(u32, Name), bool>
     priv string_keys: StringKeys
+}
+
+/// What was looked up by name.
+priv struct ClassLookups {
+    tree: ClassTree
+    /// What each `Name` stands for.
+    names: Vec<NamedClasses>
+    /// What each `FieldKey` stands for.
+    keys: Vec<KeyedField>
 }
 
 pub fn Heap.open(path: str) -> Heap needs { std.sys.Fs } fails { HeapError } {
@@ -22,9 +26,9 @@ pub fn Heap.open(path: str) -> Heap needs { std.sys.Fs } fails { HeapError } {
         let file = hprof.HeapFile.open(path)?
         errdefer hprof.HeapFile.close(move file)
         let index = hprof.HeapIndex.read(mut file)?
-        let keys: Vec<KeyedField> = []
-        let string_keys = find_string_keys(mut file, index, mut keys)?
-        Heap { file: move file, index: move index, keys: move keys, known_places: no_known_places(), places_by_class: Map.new(), known_kinships: Map.new(), string_keys }
+        let lookups = ClassLookups { tree: class_tree(index.classes), names: [], keys: [] }
+        let string_keys = find_string_keys(mut file, index, mut lookups)?
+        Heap { file: move file, index: move index, lookups: move lookups, known_places: no_known_places(), string_keys }
     } catch {
         why => fail HeapError.Unusable(why)
     }

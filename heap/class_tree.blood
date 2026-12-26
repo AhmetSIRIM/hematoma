@@ -1,0 +1,214 @@
+namespace heap
+
+/// Where each class stands among the classes that extend each other. It answers questions about all
+/// parents of a class without a walk over them, which can be thousands in a damaged heap dump.
+priv struct ClassTree {
+    /// Numbers the classes so that all that extend a class, directly or not, come right after it.
+    positions: Vec<u32>
+    /// For each class, the first position after those.
+    ends: Vec<u32>
+    /// Bytes that the values of a class and all its parents take in an instance.
+    values_lens: Vec<u64>
+    /// The classes sorted by name: the index of the name in the upper half, the class in the lower.
+    by_name: Vec<u64>
+    /// For each class, the nearest one among it and its parents where a walk that reads the names of
+    /// the classes fails, or `NONE`. Empty when there is none at all, as in every sound heap dump.
+    name_gaps: Vec<u32>
+    /// The same for a walk that reads the names of the fields.
+    field_gaps: Vec<u32>
+}
+
+priv fn class_tree(classes: hprof.ClassTable) -> ClassTree {
+    let count = classes.len()
+    let parents_first = parents_first(classes)
+    let sizes = Vec.filled(count, 1u32)
+    for i in 0..count {
+        let class = parents_first[count - 1 - i]
+        if classes.parent(class) is .Some(parent) {
+            sizes[parent.to_u64()] += sizes[class.to_u64()]
+        }
+    }
+    let tree = ClassTree {
+        positions: Vec.filled(count, 0u32)
+        ends: Vec.filled(count, 0u32)
+        values_lens: Vec.filled(count, 0u64)
+        by_name: Vec.with_capacity<u64>(count)
+        name_gaps: []
+        field_gaps: []
+    }
+    // For each class, the position of the next one that extends it.
+    let free = Vec.filled(count, 0u32)
+    let free_root: u32 = 0
+    for class in parents_first {
+        let i = class.to_u64()
+        let position = free_root
+        let parents_len: u64 = 0
+        if classes.parent(class) is .Some(parent) {
+            position = free[parent.to_u64()]
+            free[parent.to_u64()] += sizes[i]
+            parents_len = tree.values_lens[parent.to_u64()]
+        } else {
+            free_root += sizes[i]
+        }
+        free[i] = position + 1
+        tree.positions[i] = position
+        tree.ends[i] = position + sizes[i]
+        tree.values_lens[i] = parents_len + classes.fields_len(class).to_u64()
+    }
+    for class in 0..count.to_u32() {
+        if classes.name(class) is .Some(name) {
+            tree.by_name.push((name.to_u64() << 32) | class.to_u64())
+        }
+    }
+    tree.by_name.sort_u64()
+    tree.name_gaps = nearest_gaps(classes, parents_first) { class => classes.name(class).is_none() }
+    tree.field_gaps = nearest_gaps(classes, parents_first) { class => has_unnamed_field(classes, class) }
+    tree
+}
+
+/// All classes, each of them after its parent.
+priv fn parents_first(classes: hprof.ClassTable) -> Vec<u32> {
+    // How many classes there are from each one up to the last parent. 0 when not known yet.
+    let depths = Vec.filled(classes.len(), 0u32)
+    let walked: Vec<u32> = []
+    for start in 0..classes.len().to_u32() {
+        let next: Option<u32> = .Some(start)
+        let depth: u32 = 0
+        while next is .Some(class) {
+            depth = depths[class.to_u64()]
+            if depth != 0 {
+                break
+            }
+            walked.push(class)
+            next = classes.parent(class)
+        }
+        while (try walked.pop()).ok() is .Some(class) {
+            depth += 1
+            depths[class.to_u64()] = depth
+        }
+    }
+    let by_depth = Vec.with_capacity<u64>(classes.len())
+    for i in 0..classes.len() {
+        by_depth.push((depths[i].to_u64() << 32) | i)
+    }
+    by_depth.sort_u64()
+    [(key & 0xffff_ffff).to_u32() for key in by_depth]
+}
+
+/// Whether Shark fails when it reads the names of the fields of this class.
+priv fn has_unnamed_field(classes: hprof.ClassTable, class: u32) -> bool {
+    let fields = classes.fields(class)
+    if !fields.is_empty() && classes.name(class).is_none() {
+        return true
+    }
+    for field in fields {
+        if field.name == hprof.NONE {
+            return true
+        }
+    }
+    false
+}
+
+/// For each class, the nearest one among it and its parents that is a gap or whose parent is not in
+/// the heap dump. Empty when there is none.
+priv fn nearest_gaps(classes: hprof.ClassTable, parents_first: [u32], is_gap: u32 -> bool) -> Vec<u32> {
+    let gaps: Vec<u32> = []
+    for class in parents_first {
+        let gap = hprof.NONE
+        if classes.lacks_parent(class) || is_gap(class) {
+            gap = class
+        } else if !gaps.is_empty() && classes.parent(class) is .Some(parent) {
+            gap = gaps[parent.to_u64()]
+        }
+        if gap != hprof.NONE {
+            if gaps.is_empty() {
+                gaps = Vec.filled(classes.len(), hprof.NONE)
+            }
+            gaps[class.to_u64()] = gap
+        }
+    }
+    gaps
+}
+
+/// The classes with one of the names. `NONE` is the name of no class.
+priv fn classes_named(tree: ClassTree, name: Name) -> Vec<u32> {
+    let classes: Vec<u32> = []
+    for text in [name.written, name.dotted] {
+        if text == hprof.NONE || (text == name.written && !classes.is_empty()) {
+            continue
+        }
+        let at = tree.by_name.view_of().partition_point { key => (key >> 32) < text.to_u64() }
+        while at < tree.by_name.len() && (tree.by_name[at] >> 32) == text.to_u64() {
+            classes.push((tree.by_name[at] & 0xffff_ffff).to_u32())
+            at += 1
+        }
+    }
+    classes
+}
+
+/// Some marked classes, and for every class the nearest of them among it and its parents.
+priv struct NearestMarks {
+    /// From each of these positions up to the next, the nearest mark is the same. In ascending order.
+    changes: Vec<MarkChange>
+}
+
+@derive(Copy)
+priv struct MarkChange {
+    position: u32
+    /// The index of the marked class, or `NONE`.
+    mark: u32
+}
+
+/// `marked` holds each class once.
+priv fn mark_nearest(tree: ClassTree, marked: [u32]) -> NearestMarks {
+    let by_position: Vec<u64> = [(tree.positions[marked[i].to_u64()].to_u64() << 32) | i for i in 0..marked.len()]
+    by_position.sort_u64()
+    let marks = NearestMarks { changes: [] }
+    // The marks whose classes are open at the current position, the nearest one last.
+    let open: Vec<u32> = []
+    for key in by_position {
+        marks.close(tree, marked, mut open, (key >> 32).to_u32())
+        let mark = (key & 0xffff_ffff).to_u32()
+        marks.change((key >> 32).to_u32(), mark)
+        open.push(mark)
+    }
+    marks.close(tree, marked, mut open, std.u32.MAX)
+    marks
+}
+
+/// Closes the marks whose classes end at or before `position`.
+priv fn NearestMarks.close(mut marks: NearestMarks, tree: ClassTree, marked: [u32], mut open: Vec<u32>, position: u32) {
+    while !open.is_empty() {
+        let end = tree.ends[marked[open[open.len() - 1].to_u64()].to_u64()]
+        if end > position {
+            break
+        }
+        let _ = (try open.pop()).ok()
+        marks.change(end, if open.is_empty() { hprof.NONE } else { open[open.len() - 1] })
+    }
+}
+
+priv fn NearestMarks.change(mut marks: NearestMarks, position: u32, mark: u32) {
+    let last = marks.changes.len()
+    if last > 0 && marks.changes[last - 1].position == position {
+        marks.changes[last - 1].mark = mark
+    } else {
+        marks.changes.push(MarkChange { position, mark })
+    }
+}
+
+/// The index of the nearest marked class for the class at this position.
+priv fn nearest_mark(marks: NearestMarks, position: u32) -> Option<u32> {
+    let after = marks.changes.view_of().partition_point { change => change.position <= position }
+    if after == 0 || marks.changes[after - 1].mark == hprof.NONE { .None } else { .Some(marks.changes[after - 1].mark) }
+}
+
+/// The gap in `gaps` that a walk from `class` meets before it gets to `found`, if any.
+priv fn gap_before(tree: ClassTree, gaps: [u32], class: u32, found: Option<u32>) -> Option<u32> {
+    if gaps.is_empty() || gaps[class.to_u64()] == hprof.NONE {
+        return .None
+    }
+    let gap = gaps[class.to_u64()]
+    // Both are the class itself or one of its parents, so the nearer one has the higher position.
+    if found is .Some(end) && tree.positions[end.to_u64()] >= tree.positions[gap.to_u64()] { .None } else { .Some(gap) }
+}
