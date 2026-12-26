@@ -282,7 +282,8 @@ test "only a thread has locals, and any other way to them is better" {
     let local = item(mut sample)
     let long_way = chain_to(mut sample, local, 2)
     let thread = sample.instance("java.lang.Thread", [("task", long_way)])
-    let odd = item(mut sample)
+    let _ = sample.class("android.os.MessageQueue", OBJECT, [("mMessages", REFERENCE)])
+    let odd = sample.instance("android.os.MessageQueue", [])
     let of_odd = item(mut sample)
     root_of_thread(mut sample, 0x08, thread, 1)
     root_of_thread(mut sample, 0x03, local, 1)
@@ -333,6 +334,17 @@ test "strings, and objects without fields of their own, lead nowhere" {
     let odd = small.instance("p.Odd", [("a", leak)])
     root(mut small, 0x07, odd, 0)
     assert reached(small, [leak], build("", "", 30))? == [false]
+}
+
+test "the fields of the class that all others extend are not followed" {
+    let sample = heap.SampleHeap { dump: hprof.SampleDump.new(4), texts: [], classes: [], last_id: 0x1000 }
+    let _ = sample.class(OBJECT, "", [("lock", REFERENCE)])
+    let _ = sample.class("p.Locked", OBJECT, [("a", REFERENCE)])
+    let lock = sample.instance(OBJECT, [])
+    let other = sample.instance(OBJECT, [])
+    let locked = sample.instance("p.Locked", [("a", other), ("lock", lock)])
+    root(mut sample, 0x07, locked, 0)
+    assert reached(sample, [lock, other], build("", "", 30))? == [false, true]
 }
 
 /// Whether the search finds these objects.

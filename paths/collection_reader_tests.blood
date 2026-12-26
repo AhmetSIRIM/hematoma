@@ -519,3 +519,27 @@ test "any other way is better than the weak one of an animator" {
     hold(mut soft, soft_animator)
     assert !path_from_holder(soft, soft_leak)?.ends_with("ObjectAnimator.mTarget")
 }
+
+test "the elements of a collection keep what they lead to" {
+    let sample = map_sample(4)
+    let leak = item(mut sample)
+    let value = sample.instance("p.Pair", [("a", leak)])
+    let map = map_of(mut sample, "java.util.HashMap", HASH_ENTRY, [(0, value)])
+    hold(mut sample, map)
+    assert path_from_holder(sample, leak)? == "it -> java.util.HashMap[null] -> p.Pair.a"
+    assert sizes_of(sample, [value])? == [(2 * INSTANCE, 2)]
+}
+
+test "new activities need a class of entries with the right fields" {
+    for (field, expected) in [("activity", "it -> p.Pair.a -> android.app.ActivityThread.mNewActivities?"), ("other", "it -> p.Pair.b -> p.Pair.a -> p.Pair.a")] {
+        let sample = phone_sample(4)
+        let record = r"android.app.ActivityThread$ActivityClientRecord"
+        let _ = sample.class("android.app.ActivityThread", OBJECT, [("mNewActivities", REFERENCE)])
+        let _ = sample.class(record, OBJECT, [("nextIdle", REFERENCE), (field.clone(), REFERENCE)])
+        let leak = sample.instance(record, [])
+        let thread = sample.instance("android.app.ActivityThread", [("mNewActivities", leak)])
+        hold(mut sample, sample.instance("p.Pair", [("a", thread), ("b", chain_to(mut sample, leak, 2))]))
+        // Without the special way it is only a known leak like any other.
+        assert path_from_holder(sample, leak)? == expected
+    }
+}
