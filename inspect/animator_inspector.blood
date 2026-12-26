@@ -16,15 +16,15 @@ struct AnimatorInspector {
     durations: Vec<(str, heap.FieldKey)>
     repeat_count: heap.FieldKey
     repeat_mode: heap.FieldKey
-    array_list: Option<ArrayListKeys>
+    list_layout: ListLayout
 }
 
 /// How this Android version keeps the elements of an `ArrayList`.
-@derive(Copy)
-priv struct ArrayListKeys {
-    class: u32
-    elements: heap.FieldKey
-    size: heap.FieldKey
+priv enum ListLayout {
+    Unknown
+    Known { class: u32, elements: heap.FieldKey, size: heap.FieldKey }
+    /// Shark fails for each animator with a list.
+    Unusable { why: heap.HeapError }
 }
 
 pub fn AnimatorInspector.new(mut heap: heap.Heap) -> AnimatorInspector needs { std.sys.Fs } fails { heap.HeapError } {
@@ -38,22 +38,23 @@ pub fn AnimatorInspector.new(mut heap: heap.Heap) -> AnimatorInspector needs { s
         durations: [(name.clone(), heap.key(VALUE_ANIMATOR, name)?) for name in ["mDuration", "mStartDelay"]]
         repeat_count: heap.key(VALUE_ANIMATOR, "mRepeatCount")?
         repeat_mode: heap.key(VALUE_ANIMATOR, "mRepeatMode")?
-        array_list: find_array_list(mut heap)?
+        list_layout: find_list_layout(mut heap)?
     }
 }
 
-/// The class of lists and its fields, or `None` when it keeps its elements in an unknown way.
-priv fn find_array_list(mut heap: heap.Heap) -> Option<ArrayListKeys> needs { std.sys.Fs } fails { heap.HeapError } {
-    let .Some(class) = heap.class_named(heap.name(ARRAY_LIST)?) else { return .None }
+priv fn find_list_layout(mut heap: heap.Heap) -> ListLayout needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(ARRAY_LIST)?) else { return .Unknown }
     // The second name is the one of old Android versions.
     for name in ["elementData", "array"] {
         let elements = heap.key(ARRAY_LIST, name)?
-        // Only a field of the class itself counts, so a gap above the class does not matter.
-        if (try heap.place(class, elements)).ok() is .Some(.Some(place)) && place.declaring == class {
-            return .Some(ArrayListKeys { class, elements, size: heap.key(ARRAY_LIST, "size")? })
+        // Shark only looks at the fields of the class itself, so what is wrong above it does no harm.
+        match try heap.place(class, elements) {
+            .Ok(.Some(place)) if place.declaring == class => return .Known { class, elements, size: heap.key(ARRAY_LIST, "size")? }
+            .Err(.NoName(id)) if id == heap.index.classes.id(class) => return .Unusable(.NoName(id))
+            _ => {}
         }
     }
-    .None
+    .Unknown
 }
 
 pub fn AnimatorInspector.add_listeners(animators: AnimatorInspector, mut heap: heap.Heap, animator: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
@@ -79,14 +80,18 @@ pub fn AnimatorInspector.add_listeners(animators: AnimatorInspector, mut heap: h
 /// The part of the array of a list that is in use. Like in Shark, `None` for a class that extends
 /// `ArrayList`.
 priv fn AnimatorInspector.list_elements(animators: AnimatorInspector, mut heap: heap.Heap, list: u32) -> Option<heap.Array> needs { std.sys.Fs } fails { heap.HeapError } {
-    let .Some(keys) = animators.array_list else { return .None }
-    if heap.class_of(list)? != keys.class {
+    let (class, elements, size_key) = match animators.list_layout {
+        .Unknown => return .None
+        .Known { class, elements, size } => (class, elements, size)
+        .Unusable(why) => fail why.clone()
+    }
+    if heap.class_of(list)? != class {
         return .None
     }
-    let .Some(array) = heap.target_object_array(heap.need(list, keys.elements)?)? else { return .None }
-    let size = heap.need_int(list, keys.size)?
+    let .Some(array) = heap.target_object_array(heap.need(list, elements)?)? else { return .None }
+    let size = heap.need_int(list, size_key)?
     if size < 0 {
-        fail heap.wrong_field(list, keys.size, "a size")
+        fail heap.wrong_field(list, size_key, "a size")
     }
     .Some(heap.Array { len: std.num.min(size.to_u64(), array.len), ..array })
 }

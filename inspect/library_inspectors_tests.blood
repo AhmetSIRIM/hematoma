@@ -144,3 +144,37 @@ test "an animator of a property prints how it runs" {
         }
     }
 }
+
+test "an animator with a list fails when a field of all lists has no name" {
+    // Shark asks the fields for their names in order, and stops at the one that it looks for.
+    for (fields, fails) in [("before", true), ("after", false), ("alone", true)] {
+        let sample = heap.SampleHeap.new(4)
+        let elements = sample.text("elementData")
+        let size = sample.text("size")
+        let nameless: u64 = 0x7777
+        let names: Vec<u64> = match fields {
+            "before" => [nameless, elements, size]
+            "after" => [elements, size, nameless]
+            _ => [nameless, size]
+        }
+        let id = sample.next_id()
+        let class_name = sample.text(ARRAY_LIST)
+        sample.dump.class_name(id, class_name)
+        sample.dump.open_segment(0x1c)
+        // The parent is missing too, which does no harm.
+        sample.dump.class_start(id, 0x9990, 8)
+        sample.dump.bytes.push_u16_be(0)
+        sample.dump.bytes.push_u16_be(names.len().to_u16())
+        for name in names {
+            sample.dump.id(name)
+            sample.dump.bytes.push_byte(INT)
+        }
+        sample.dump.close_segment()
+        let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+        let other = sample.instance(OBJECT, [])
+        let animator = sample.instance("android.animation.Animator", [("mListeners", other)])
+        let without = sample.instance("android.animation.Animator", [])
+        assert failure(sample, animator)?.contains("one of its fields has no name") == fails
+        assert failure(sample, without)?.is_empty()
+    }
+}
