@@ -8,9 +8,9 @@ const SERVICE: str = "android.app.Service"
 /// takes work once per heap dump is kept in it, so one inspector should do for the whole dump.
 pub struct ObjectInspector {
     priv topics: Vec<Topic>
-    /// Bytes of texts that may still come again. One number for the whole dump, because many objects
-    /// can share the same long texts.
-    priv repeats_left: u64
+    /// Bytes of texts that may still be read without being printed. One number for the whole dump,
+    /// because many objects can share the same long texts.
+    priv unprinted_left: u64
     priv profiles: ClassProfiles
     priv references: Vec<leaks.KeyedReference>
     /// The indexes of the references, in ascending order of the ids they refer to.
@@ -41,7 +41,7 @@ pub fn ObjectInspector.new(mut heap: heap.Heap, move references: Vec<leaks.Keyed
     }
     ObjectInspector {
         topics: [inspection.topic for inspection in table]
-        repeats_left: MAX_REPEATED_LEN
+        unprinted_left: MAX_UNPRINTED_LEN
         profiles: ClassProfiles.new(mut heap, table)?
         references: move references
         by_referent: move by_referent
@@ -61,11 +61,20 @@ pub fn ObjectInspector.new(mut heap: heap.Heap, move references: Vec<leaks.Keyed
     }
 }
 
-/// All labels and reasons for the object. Fails where the analysis of Shark ends with an error.
+/// All labels and reasons for the object. Fails where the analysis of Shark ends with an error, and
+/// for each object after the texts of a damaged dump took too much work.
 pub fn ObjectInspector.inspect(mut inspector: ObjectInspector, mut heap: heap.Heap, object: u32) -> ObjectFindings needs { std.sys.Fs } fails { heap.HeapError } {
-    let draft = FindingsDraft.new(heap.id(object), inspector.repeats_left)
+    if inspector.unprinted_left == 0 {
+        fail .TooMuchText(heap.id(object))
+    }
+    let read_before = heap.text_len_read
+    let draft = FindingsDraft.new(heap.id(object), inspector.unprinted_left)
     let outcome = try inspector.collect(mut heap, object, mut draft)
-    inspector.repeats_left = draft.repeats_left
+    let added_len = draft.len + (inspector.unprinted_left - draft.repeats_left)
+    let printed_len = if outcome.is_ok() { draft.len } else { 0 }
+    // A text can be read and then not even be added, when an error follows.
+    let unprinted_len = std.num.max(added_len, heap.text_len_read - read_before) - printed_len
+    inspector.unprinted_left -= std.num.min(unprinted_len, inspector.unprinted_left)
     outcome?
     let FindingsDraft { findings, .. } = move draft
     findings

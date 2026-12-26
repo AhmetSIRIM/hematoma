@@ -68,6 +68,7 @@ pub fn Heap.text_of(mut heap: Heap, instance: u32) -> Option<JavaText> needs { s
 /// Reads a text the way Shark does. It takes each char alone, so the two halves of a pair of
 /// surrogates become two replacement characters, and it takes bytes as UTF-8 in any case.
 pub fn Heap.read_text(mut heap: Heap, text: JavaText) -> str needs { std.sys.Fs } fails { HeapError } {
+    heap.text_len_read += text.end - text.from
     let bytes = heap.element_bytes(text.array, text.from, text.end)?
     if text.array.element_type is .Byte {
         return decode_utf8(bytes)

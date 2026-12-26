@@ -59,7 +59,8 @@ The rest matters only for dumps that no known runtime writes:
 - When two instances share an id, each is judged by its own fields. Shark can read the fields of the first twice.
 - When the parents of a view lead back to it, `inspect/` fails for that view. Shark would follow them forever.
 - `inspect/` fails for an object with more than 64 MiB of different text to print. Text that comes again for the same
-  object does not count, but a dump may have only 1 GiB of it. The names of all databases may take 64 MiB.
+  object does not count. But after 1 GiB of text in a dump that is read and not printed, such as repeats, it fails for
+  all objects that follow. The names of all databases may take 64 MiB.
 - When a class has a name in the dump but no record of its own, Shark can still print that name for an object of the
   class. `inspect/` fails there.
 - In a desktop dump, a class name that mixes `/` and `.` is not taken for the Android class of that name.

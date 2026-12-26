@@ -129,15 +129,17 @@ priv fn ComponentInspector.add_context_field(components: ComponentInspector, mut
 }
 
 pub fn ComponentInspector.add_wrapper(components: ComponentInspector, mut heap: heap.Heap, mut names: SimpleNames, mut contexts: leaks.AndroidContexts, wrapper: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
-    let name = names.of(mut heap, heap.class_of(wrapper)?)?
+    let class = heap.class_of(wrapper)?
+    names.check(mut heap, class)?
     let .Some(component) = contexts.component(mut heap, wrapper)? else {
-        findings.label("$name does not wrap a known Android context")?
+        findings.label("${names.of(mut heap, class)?} does not wrap a known Android context")?
         return
     }
     if heap.is_instance_of(component, components.activity)? {
         if heap.get(component, components.destroyed)?.is_none() {
             return
         }
+        let name = names.of(mut heap, class)?
         if heap.need_bool(component, components.destroyed)? {
             findings.leaking("$name wraps an Activity with Activity.mDestroyed true")?
         } else {
@@ -145,9 +147,9 @@ pub fn ComponentInspector.add_wrapper(components: ComponentInspector, mut heap: 
             findings.label("$name wraps an Activity with Activity.mDestroyed false")?
         }
     } else if heap.is_instance_of(component, components.application)? {
-        findings.label("$name wraps an Application context")?
+        findings.label("${names.of(mut heap, class)?} wraps an Application context")?
     } else {
-        findings.label("$name wraps a Service context")?
+        findings.label("${names.of(mut heap, class)?} wraps a Service context")?
     }
 }
 

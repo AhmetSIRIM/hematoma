@@ -21,8 +21,9 @@ pub fn ObjectFindings.is_empty(findings: ObjectFindings) -> bool {
 /// times, which would fill the memory.
 const MAX_TEXT_LEN: u64 = 67_108_864
 
-/// The most bytes of texts that come again, for a whole heap dump. They take no memory, but time.
-const MAX_REPEATED_LEN: u64 = 1_073_741_824
+/// The most bytes of texts that are read but not printed, for a whole heap dump. These are repeats
+/// and all texts about objects that fail. They take no memory, but time.
+const MAX_UNPRINTED_LEN: u64 = 1_073_741_824
 
 /// Below this, no text is worth a search for repeats before the end.
 const MIN_SEARCH_LEN: u64 = 65_536

@@ -10,6 +10,8 @@ pub linear struct Heap {
     priv lookups: ClassLookups
     priv known_places: Vec<KnownPlace>
     priv string_keys: StringKeys
+    /// Bytes of all texts and names that were read so far, for callers that want to limit the work.
+    pub text_len_read: u64
 }
 
 /// What was looked up by name.
@@ -28,7 +30,7 @@ pub fn Heap.open(path: str) -> Heap needs { std.sys.Fs } fails { HeapError } {
         let index = hprof.HeapIndex.read(mut file)?
         let lookups = ClassLookups { tree: class_tree(index.classes), names: [], keys: [] }
         let string_keys = find_string_keys(mut file, index, mut lookups)?
-        Heap { file: move file, index: move index, lookups: move lookups, known_places: no_known_places(), string_keys }
+        Heap { file: move file, index: move index, lookups: move lookups, known_places: no_known_places(), string_keys, text_len_read: 0 }
     } catch {
         why => fail HeapError.Unusable(why)
     }

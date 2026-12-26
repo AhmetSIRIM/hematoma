@@ -64,7 +64,9 @@ pub fn Heap.field_name(mut heap: Heap, place: FieldPlace) -> str needs { std.sys
 }
 
 priv fn Heap.text_bytes(mut heap: Heap, text: u32) -> [u8] needs { std.sys.Fs } fails { HeapError } {
-    try { heap.index.texts.bytes(mut heap.file, text)? } catch { why => fail HeapError.Unusable(why) }
+    let bytes = try { heap.index.texts.bytes(mut heap.file, text)? } catch { why => fail HeapError.Unusable(why) }
+    heap.text_len_read += bytes.len()
+    bytes
 }
 
 /// The name of the class of an instance or array, or the name of the class that a class object

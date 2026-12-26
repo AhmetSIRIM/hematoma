@@ -278,7 +278,7 @@ test "an instance with fewer bytes than its fields need fails" {
 }
 
 test "more text about one object than fits in memory is refused" {
-    let findings = FindingsDraft.new(0x1230, MAX_REPEATED_LEN)
+    let findings = FindingsDraft.new(0x1230, MAX_UNPRINTED_LEN)
     let text = "x".repeat(MAX_TEXT_LEN / 2)
     findings.label("a$text")?
     let refused = (try findings.leaking("b$text")).is_err()
@@ -286,7 +286,7 @@ test "more text about one object than fits in memory is refused" {
 }
 
 test "more text is refused at the end when nothing refused it before" {
-    let findings = FindingsDraft.new(0x1230, MAX_REPEATED_LEN)
+    let findings = FindingsDraft.new(0x1230, MAX_UNPRINTED_LEN)
     // The second one ends just before the next search for repeats.
     findings.label("a".repeat(MAX_TEXT_LEN / 64 * 44))?
     findings.label("b".repeat(MAX_TEXT_LEN / 64 * 21))?
@@ -294,7 +294,7 @@ test "more text is refused at the end when nothing refused it before" {
 }
 
 test "more text is refused when it hides behind a repeat" {
-    let findings = FindingsDraft.new(0x1230, MAX_REPEATED_LEN)
+    let findings = FindingsDraft.new(0x1230, MAX_UNPRINTED_LEN)
     let text = "x".repeat(MAX_TEXT_LEN / 2)
     findings.label("a$text")?
     findings.label("a$text")?
@@ -302,7 +302,7 @@ test "more text is refused when it hides behind a repeat" {
 }
 
 test "a text that comes again does not count against the limit" {
-    let findings = FindingsDraft.new(0x1230, MAX_REPEATED_LEN)
+    let findings = FindingsDraft.new(0x1230, MAX_UNPRINTED_LEN)
     let text = "x".repeat(MAX_TEXT_LEN / 4)
     for _ in 0..9 {
         findings.label(text.clone())?
@@ -314,7 +314,7 @@ test "a text that comes again does not count against the limit" {
 }
 
 test "a text that comes twice is listed once" {
-    let findings = FindingsDraft.new(1, MAX_REPEATED_LEN)
+    let findings = FindingsDraft.new(1, MAX_UNPRINTED_LEN)
     for text in ["b", "a", "b", "c", "a"] {
         findings.label(text.clone())?
         findings.leaking(text.clone())?
@@ -363,8 +363,61 @@ test "all objects of a dump share the work for repeats" {
         let references = leaks.read_keyed_references(mut dump)?
         let inspector = ObjectInspector.new(mut dump, move references)?
         let text_len = "key = 0123456789ObjectWatcher was watching this because 0123456789".len()
-        inspector.repeats_left = 2 * text_len
+        inspector.unprinted_left = 2 * text_len
         let answers = [(try inspector.inspect(mut dump, dump.index.objects.find(id) ?? hprof.NONE)).is_ok() for id in objects]
         assert answers == [true, true, false]
+    }
+}
+
+test "texts about objects that fail count as work too" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [("key", REFERENCE), ("description", REFERENCE)])
+    // Without its name, a thread fails after the texts about the references.
+    let _ = sample.class("java.lang.Thread", OBJECT, [])
+    let key = sample.string("0123456789")
+    let objects: Vec<u64> = []
+    for _ in 0..3 {
+        let thread = sample.instance("java.lang.Thread", [])
+        let _ = sample.instance("leakcanary.KeyedWeakReference", [("referent", thread), ("key", key), ("description", key)])
+        objects.push(thread)
+    }
+    let text_len = "key = 0123456789ObjectWatcher was watching this because 0123456789".len()
+    assert reasons_with(sample, objects, 2 * text_len)? == ["no field", "no field", "too much text"]
+    // Once it is used up, nothing more is read, also not for an object without any text.
+    objects.push(key)
+    assert reasons_with(sample, objects, text_len)? == ["no field", "too much text", "too much text", "too much text"]
+}
+
+test "a text that is read just before an error counts as work" {
+    let sample = heap.SampleHeap { dump: hprof.SampleDump.with_format("JAVA PROFILE 1.0.2", 4), texts: [], classes: [], last_id: 0x1000 }
+    let object = sample.class(OBJECT, "", [])
+    let context = sample.class("android.content.Context", OBJECT, [])
+    // Shark reads the name of the field and then fails for the one of the class.
+    let odd = odd_class(mut sample, sample.text("[Q"), context, [])
+    let held = odd_instance(mut sample, odd, [])
+    let holder = odd_class(mut sample, sample.text("p.Holder"), object, [sample.text("0123456789")])
+    let objects = [odd_instance(mut sample, holder, [held]), odd_instance(mut sample, holder, [held])]
+    let names_len = "p.Holder0123456789[Q".len()
+    assert reasons_with(sample, objects, names_len + 1)? == ["no name", "no name"]
+    assert reasons_with(sample, objects, names_len)? == ["no name", "too much text"]
+}
+
+/// Why an inspector that may read so much text in vain fails for these objects in turn.
+fn reasons_with(sample: heap.SampleHeap, ids: [u64], unprinted_left: u64) -> Vec<str> fails { std.sys.IoError, heap.HeapError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let references = leaks.read_keyed_references(mut dump)?
+        let inspector = ObjectInspector.new(mut dump, move references)?
+        inspector.unprinted_left = unprinted_left
+        [match try inspector.inspect(mut dump, dump.index.objects.find(id) ?? hprof.NONE) {
+            .Ok(_) => ""
+            .Err(.NoField { .. }) => "no field"
+            .Err(.NoName(_)) => "no name"
+            .Err(.TooMuchText(_)) => "too much text"
+            .Err(why) => "$why"
+        } for id in ids]
     }
 }
