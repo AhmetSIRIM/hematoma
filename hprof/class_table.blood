@@ -43,9 +43,16 @@ pub fn ClassTable.len(classes: ClassTable) -> u64 {
     classes.ids.len()
 }
 
-/// The index of the class with this id.
+/// The index of the class with this id. When several have it, the one that Shark finds.
 pub fn ClassTable.find(classes: ClassTable, id: u64) -> Option<u32> {
-    classes.ids.find(id)
+    find_class(classes.ids, id)
+}
+
+priv fn find_class(ids: SortedIds, id: u64) -> Option<u32> {
+    let .Some(found) = ids.find(id) else { return .None }
+    let first = found.to_u64()
+    let end = ids.end_of_equal(first)
+    if end == first + 1 { .Some(found) } else { .Some(place_shark_finds(ids.len(), first, end).to_u32()) }
 }
 
 pub fn ClassTable.id(classes: ClassTable, class: u32) -> u64 {
@@ -173,7 +180,7 @@ pub fn ClassTableBuilder.finish(move builder: ClassTableBuilder, texts: TextTabl
         }
         let parent_id = parent_ids.at(i)
         // An id of 0 stands for nothing, even when a class has it.
-        let parent = if parent_id == 0 { NONE } else { sorted.find(parent_id) ?? NONE }
+        let parent = if parent_id == 0 { NONE } else { find_class(sorted, parent_id) ?? NONE }
         sorted_entries.push(ClassEntry { name, parent, ..entries[i] })
     }
     let classes = ClassTable {

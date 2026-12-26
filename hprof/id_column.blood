@@ -156,3 +156,41 @@ pub fn SortedIds.find(sorted: SortedIds, id: u64) -> Option<u32> {
     }
     if low < end && sorted.at(low) == id { .Some(low.to_u32()) } else { .None }
 }
+
+/// The place after the last id that is equal to the one at `first`.
+pub fn SortedIds.end_of_equal(sorted: SortedIds, first: u64) -> u64 {
+    let low = first + 1
+    if low == sorted.len() || sorted.at(low) != sorted.at(first) {
+        return low
+    }
+    let size = sorted.ids.id_size
+    let key = rank_key(sorted.at(first), size)
+    let high = sorted.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if rank_key(sorted.at(middle), size) == key {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+/// Which of the equal ids from `first` up to `end` Shark finds in a sorted list of `count` ids:
+/// the first one that its binary search looks at.
+pub fn place_shark_finds(count: u64, first: u64, end: u64) -> u64 {
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let middle = (low + high - 1) / 2
+        if middle < first {
+            low = middle + 1
+        } else if middle >= end {
+            high = middle
+        } else {
+            return middle
+        }
+    }
+    first
+}

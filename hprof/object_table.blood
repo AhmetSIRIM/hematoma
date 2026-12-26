@@ -8,11 +8,17 @@ pub enum ObjectKind {
     PrimitiveArray
 }
 
-/// Every object of the heap dump. An object's index is its place among all objects by id.
+/// The kinds in the order in which Shark looks for an id.
+const OBJECT_KINDS: [ObjectKind; 4] = [.Class, .Instance, .ObjectArray, .PrimitiveArray]
+
+/// Every object of the heap dump. An object's index is its place among all objects by id. Objects
+/// with the same id are sorted by kind, and then by their place in the file.
 ///
 /// The objects of one kind in the order of their index are in the order Shark lists them.
 pub struct ObjectTable {
     priv ids: SortedIds
+    /// In ascending order. Empty for a dump where each object has an id of its own.
+    priv repeated_ids: Vec<RepeatedId>
     priv positions: Vec<u32>
     priv shapes: Vec<Shape>
 }
@@ -24,26 +30,46 @@ priv struct Shape {
     bits: u32
 }
 
+/// Several objects with the same id.
+@derive(Copy)
+priv struct RepeatedId {
+    /// The index of the first of them.
+    first: u32
+    /// The index of the one that Shark finds.
+    found: u32
+}
+
 const SHAPE_DETAIL: u32 = 0x3fff_ffff
 
-priv fn Shape.new(kind: ObjectKind, detail: u32) -> Shape {
-    let code: u32 = match kind {
+priv fn Shape.kind_code(kind: ObjectKind) -> u64 {
+    match kind {
         .Class => 0
         .Instance => 1
         .ObjectArray => 2
         .PrimitiveArray => 3
     }
+}
+
+priv fn Shape.new(kind: ObjectKind, detail: u32) -> Shape {
     // A class takes more than 4 bytes in a file of at most 4 GiB, so its number fits in 30 bits.
-    Shape { bits: (code << 30) | (detail & SHAPE_DETAIL) }
+    Shape { bits: (Shape.kind_code(kind).to_u32() << 30) | (detail & SHAPE_DETAIL) }
 }
 
 pub fn ObjectTable.len(objects: ObjectTable) -> u64 {
     objects.ids.len()
 }
 
-/// The index of the object with this id.
+/// The index of the object with this id. When several have it, the one that Shark finds.
 pub fn ObjectTable.find(objects: ObjectTable, id: u64) -> Option<u32> {
-    objects.ids.find(id)
+    let .Some(first) = objects.ids.find(id) else { return .None }
+    if objects.repeated_ids.is_empty() {
+        return .Some(first)
+    }
+    let place = objects.repeated_ids.view_of().partition_point { repeated => repeated.first < first }
+    if objects.repeated_ids.get_view(place) is .Some(repeated) && repeated.first == first {
+        return .Some(repeated.found)
+    }
+    .Some(first)
 }
 
 pub fn ObjectTable.id(objects: ObjectTable, object: u32) -> u64 {
@@ -81,7 +107,7 @@ pub fn ObjectTable.element_type(objects: ObjectTable, object: u32) -> Option<Val
 }
 
 pub fn ObjectTable.count(objects: ObjectTable, kind: ObjectKind) -> u64 {
-    let code = Shape.new(kind, 0).bits >> 30
+    let code = Shape.kind_code(kind).to_u32()
     let count: u64 = 0
     for shape in objects.shapes {
         if (shape.bits >> 30) == code {
@@ -125,12 +151,20 @@ pub fn ObjectTableBuilder.push(mut builder: ObjectTableBuilder, kind: ObjectKind
 pub fn ObjectTableBuilder.finish(move builder: ObjectTableBuilder, classes: ClassTable) -> ObjectTable {
     let ObjectTableBuilder { ids, positions, details, kinds } = move builder
     let places = ids.sorted_places()
+    let sorted_ids = SortedIds.from_places(ids, places)
+    let repeated_ids = settle_repeated_ids(sorted_ids, mut places, kinds)
+    let class_count: u32 = 0
     let shapes = Vec.with_capacity<Shape>(places.len())
     for place in places {
         let i = place.to_u64()
         let detail = match kinds[i] {
             .PrimitiveArray => details.at(i).to_u32()
-            _ => classes.find(details.at(i)) ?? NONE
+            // Class objects come in the order of the class table.
+            .Class => {
+                class_count += 1
+                class_count - 1
+            }
+            .Instance | .ObjectArray => classes.find(details.at(i)) ?? NONE
         }
         shapes.push(Shape.new(kinds[i], detail))
     }
@@ -139,8 +173,59 @@ pub fn ObjectTableBuilder.finish(move builder: ObjectTableBuilder, classes: Clas
         sorted_positions.push(positions[place.to_u64()])
     }
     ObjectTable {
-        ids: SortedIds.from_places(ids, places)
+        ids: move sorted_ids
+        repeated_ids: move repeated_ids
         positions: move sorted_positions
         shapes: move shapes
     }
+}
+
+/// Sorts the places of objects with the same id by kind, and tells which of them Shark finds.
+priv fn settle_repeated_ids(ids: SortedIds, mut places: Vec<u32>, kinds: [ObjectKind]) -> Vec<RepeatedId> {
+    let repeated_ids: Vec<RepeatedId> = []
+    let start: u64 = 0
+    while start < places.len() {
+        let end = ids.end_of_equal(start)
+        if end > start + 1 {
+            let of_id = places.view_of()[start..end].to_vec()
+            let next = start
+            for kind in OBJECT_KINDS {
+                for place in of_id {
+                    if kinds[place.to_u64()] == kind {
+                        places[next] = place
+                        next += 1
+                    }
+                }
+            }
+            repeated_ids.push(RepeatedId { first: start.to_u32(), found: start.to_u32() })
+        }
+        start = end
+    }
+    if repeated_ids.is_empty() {
+        return repeated_ids
+    }
+
+    // Shark searches among the objects of one kind, so their places are counted for each kind.
+    let totals = [0u64; 4]
+    for kind in kinds {
+        totals[Shape.kind_code(kind)] += 1
+    }
+    let seen = [0u64; 4]
+    let next: u64 = 0
+    for i in 0..repeated_ids.len() {
+        let first = repeated_ids[i].first.to_u64()
+        while next < first {
+            seen[Shape.kind_code(kinds[places[next].to_u64()])] += 1
+            next += 1
+        }
+        let code = Shape.kind_code(kinds[places[first].to_u64()])
+        let end = first
+        while end < places.len() && ids.at(end) == ids.at(first) && Shape.kind_code(kinds[places[end].to_u64()]) == code {
+            end += 1
+        }
+        let before = seen[code]
+        let found = place_shark_finds(totals[code], before, before + end - first)
+        repeated_ids[i].found = (first + found - before).to_u32()
+    }
+    repeated_ids
 }
