@@ -29,7 +29,7 @@ A trace is a path to one leaking object:
 
 | Field | Value |
 |---|---|
-| `gcRoot` | `kind`, such as `JniGlobal`, and `description`, the words of the text report |
+| `gcRoot` | `kind`, such as `jniGlobal`, and `description`, the words of the text report |
 | `retainedBytes`, `retainedObjectCount` | the largest numbers among its leaking objects |
 | `steps` | the objects from the root to the leaking object |
 

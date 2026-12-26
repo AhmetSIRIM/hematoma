@@ -70,7 +70,7 @@ priv fn Analysis.write_json_trace(analysis: Analysis, mut json: JsonOutput, end:
     if analysis.steps[trace.steps[0].to_u64()].holder is .Root(kind) {
         json.key("gcRoot")?
         json.open_object()?
-        json.text_field("kind", kind.name())?
+        json.text_field("kind", root_kind_name(kind))?
         json.text_field("description", root_text(kind))?
         json.close_object()?
     }
@@ -142,6 +142,15 @@ priv fn Analysis.write_json_labels(analysis: Analysis, mut json: JsonOutput, not
 priv fn write_json_size(mut json: JsonOutput, bytes: u64, count: u64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
     json.number_field("retainedBytes", std.num.min(bytes, MAX_JSON_NUMBER).to_i64())?
     json.number_field("retainedObjectCount", count.to_i64())?
+}
+
+/// The name of the kind with a small letter at the start, like all names in the JSON.
+pub fn root_kind_name(kind: hprof.RootKind) -> str {
+    let name = kind.name()
+    let text = ""
+    text.push_scalar(std.text.ascii_lower(name.byte(0)).to_u32())
+    text.push(name[1..])
+    text
 }
 
 priv fn reference_kind_name(kind: paths.ReferenceKind) -> str {

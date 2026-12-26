@@ -5,7 +5,7 @@ const FULL_JSON: str = """
 {"formatVersion":1,"heapDumpFile":"a.hprof","applicationLeaks":[
 {"signature":"SIGNATURE","shortDescription":"App.next","retainedBytes":8,"retainedObjectCount":1,"traces":[
 {"gcRoot":
-{"kind":"StickyClass","description":"System class"},"retainedBytes":8,"retainedObjectCount":1,"steps":[
+{"kind":"stickyClass","description":"System class"},"retainedBytes":8,"retainedObjectCount":1,"steps":[
 {"objectId":"ID","className":"p.Holder","type":"class","status":"notLeaking","statusReason":"App\\u2193 is not leaking and a class is never leaking","retainedBytes":null,"retainedObjectCount":null,"labels":[],"reference":
 {"kind":"staticField","ownerClass":"p.Holder","name":"it","isSuspect":false}},
 {"objectId":"ID","className":"p.App","type":"instance","status":"notLeaking","statusReason":"Application is a singleton","retainedBytes":null,"retainedObjectCount":null,"labels":[],"reference":
@@ -105,4 +105,10 @@ test "metadata that is known has fixed names and numbers" {
 """
         assert std.sys.Stdio.Capture.stdout_text()? == "${expected.replace("\n", "")}\n"
     }
+}
+
+test "all roots that lead to leaks have a name in the JSON" {
+    assert [root_kind_name(kind) for kind in hprof.ROOT_KINDS if kind.is_followed()] == [
+        "jniGlobal", "jniLocal", "javaFrame", "nativeStack", "stickyClass", "threadBlock", "monitorUsed", "threadObject", "jniMonitor",
+    ]
 }
