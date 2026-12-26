@@ -137,3 +137,16 @@ test "the report names the file without its folder" {
         }
     }
 }
+
+test "a report that is too long gives one line on standard error only" {
+    let formats: Vec<Vec<str>> = [["analyze", "a.hprof"], ["analyze", "a.hprof", "--json"]]
+    for args in formats {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+            fragment_sample(true).save("a.hprof")?
+            assert run_within(args, 500) == 2
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+            assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: a.hprof: the report would have more than 4294967296 bytes\n"
+            assert run_within(args, 100_000) == 0
+        }
+    }
+}

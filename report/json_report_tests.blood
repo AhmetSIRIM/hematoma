@@ -131,7 +131,7 @@ test "no number is larger than all readers of JSON can keep" {
     let analysis = analyzed(sample)?
     analysis.application_leaks[0].retained_bytes = std.u64.MAX
     provide { std.sys.Stdio.Capture } {
-        analysis.write_json("a.hprof", "1.2.3")?
+        analysis.write_json("a.hprof", "1.2.3", MAX_REPORT_LEN)?
         assert std.sys.Stdio.Capture.stdout_text()?.contains("\"retainedBytes\":9007199254740991,\"retainedObjectCount\":1,\"traces\"")
     }
 }

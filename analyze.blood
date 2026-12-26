@@ -1,13 +1,14 @@
 namespace hematoma
 
-/// Prints the leaks of a heap dump and gives the exit code.
-pub fn analyze(path: str, options: AnalyzeOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { report.ReportError, std.sys.IoError } {
+/// Prints the leaks of a heap dump and gives the exit code. A report of more than `limit` bytes is a
+/// failure.
+pub fn analyze(path: str, options: AnalyzeOptions, limit: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { report.ReportError, std.sys.IoError } {
     let analysis = read_analysis(path)?
     let file_name = std.path.file_name_view(path) ?? path
     if options.is_json {
-        analysis.write_json(file_name, VERSION)?
+        analysis.write_json(file_name, VERSION, limit)?
     } else {
-        analysis.write_text(file_name, is_coloured(options.color))?
+        analysis.write_text(file_name, is_coloured(options.color), limit)?
     }
     if options.fails_on_leaks && analysis.leaks_in_app() > 0 { LEAKS_FOUND } else { DONE }
 }

@@ -18,9 +18,9 @@ fn written_within(analysis: Analysis, is_json: bool, limit: u64) -> Option<str> 
     provide { std.sys.Stdio.Capture } {
         let is_too_long = try {
             if is_json {
-                analysis.write_json_within("a.hprof", "1.2.3", limit)?
+                analysis.write_json("a.hprof", "1.2.3", limit)?
             } else {
-                analysis.write_text_within("a.hprof", false, limit)?
+                analysis.write_text("a.hprof", false, limit)?
             }
             false
         } catch {

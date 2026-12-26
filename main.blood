@@ -10,6 +10,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Std
 
 /// Does what the arguments ask for and gives the exit code.
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    run_within(args, report.MAX_REPORT_LEN)
+}
+
+/// Like `run`, with the most bytes that a report may have.
+fn run_within(args: Vec<str>, limit: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     let request = try { read_request(args)? } catch {
         WrongUsage { message } => return failed("$message (see hematoma --help)")
     }
@@ -20,7 +25,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random
         .Version => try { write_text("hematoma $VERSION\n")? } catch {
             std.sys.IoError { kind, .. } => not_written(kind)
         }
-        .Analyze { path, options } => try { analyze(path, options)? } catch {
+        .Analyze { path, options } => try { analyze(path, options, limit)? } catch {
             std.sys.IoError { kind, .. } => not_written(kind)
             why => failed("$path: $why")
         }

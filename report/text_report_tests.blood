@@ -142,7 +142,7 @@ test "all texts of the heap dump are shown without control characters" {
     let analysis = analyzed(sample)?
     analysis.metadata.process_name = .Some("app\u{1b}")
     provide { std.sys.Stdio.Capture } {
-        analysis.write_text("a\u{1b}\n.hprof", false)?
+        analysis.write_text("a\u{1b}\n.hprof", false, MAX_REPORT_LEN)?
         let text = std.sys.Stdio.Capture.stdout_text()?
         assert !text.contains("\u{1b}")
         for part in [
@@ -194,8 +194,8 @@ test "an unreachable object without a reason of its own says what it is" {
     let analysis = analyzed(sample)?
     analysis.unreachable[0].leaking = NO_TEXT
     provide { std.sys.Stdio.Capture } {
-        analysis.write_text("a.hprof", false)?
-        analysis.write_json("a.hprof", "1.2.3")?
+        analysis.write_text("a.hprof", false, MAX_REPORT_LEN)?
+        analysis.write_json("a.hprof", "1.2.3", MAX_REPORT_LEN)?
         let text = std.sys.Stdio.Capture.stdout_text()?
         assert text.contains("Leaking: YES (This is a leaking object)\n")
         assert text.contains("\"statusReason\":\"This is a leaking object\"")

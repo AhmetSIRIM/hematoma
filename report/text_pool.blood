@@ -4,7 +4,7 @@ namespace report
 const MAX_KEPT_LEN: u64 = 268_435_456
 
 /// The most bytes in a report, and in all texts that go into one, with all repeats.
-const MAX_REPORT_LEN: u64 = 4_294_967_296
+pub const MAX_REPORT_LEN: u64 = 4_294_967_296
 
 /// Stands for no text.
 const NO_TEXT: u32 = 0xffff_ffff
