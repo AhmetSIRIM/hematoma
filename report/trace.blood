@@ -127,7 +127,7 @@ pub fn Analysis.short_description(analysis: Analysis, leak: Leak) -> str {
 
 /// The pattern of the library leak that the reference to this step is known for.
 pub fn Analysis.known_leak(analysis: Analysis, step: TraceStep) -> Option<str> {
-    if step.matcher == hprof.NONE || step.holder is .Root(_) {
+    if step.matcher == hprof.NONE {
         return .None
     }
     .Some("${analysis.matchers[step.matcher.to_u64()].pattern}")
