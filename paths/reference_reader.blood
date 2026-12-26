@@ -21,7 +21,7 @@ pub struct ReferenceReader {
     /// The first new activity of the last thread of an app that was read.
     new_activities: Option<u32>
     /// The entries that were read as the first new activity.
-    read_records: Vec<u32>
+    read_records: Set<u32>
     /// Set when objects are read for a second time, long after the search.
     is_repeated: bool
     /// The objects inside the collection that is being read, empty between two of them.

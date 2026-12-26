@@ -29,7 +29,7 @@ pub fn ReferenceReader.read_virtual<E>(mut reader: ReferenceReader, mut heap: he
                     return
                 }
             } else if reader.new_activities == .Some(instance) {
-                reader.read_records.push(instance)
+                let _ = reader.read_records.insert(instance)
             } else {
                 return
             }
