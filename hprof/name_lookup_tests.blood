@@ -117,6 +117,24 @@ test "texts with the same bytes count as one" {
     }
 }
 
+test "long texts that differ only near the end are told apart in little time" {
+    let start = "a".repeat(1100)
+    let dump = SampleDump.new(4)
+    for i in 0..20_000u64 {
+        // Each text comes twice.
+        dump.text(i + 1, "$start${100_000 + i / 2}")
+    }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("sample.hprof", dump.bytes.view_of().to_vec())?
+        let file = HeapFile.open("sample.hprof")?
+        defer HeapFile.close(move file)
+        let texts = HeapIndex.read(mut file)?.texts
+        assert texts.find(1).is_some() && texts.find(1) == texts.find(2)
+        assert texts.find(1) != texts.find(3)
+        assert texts.find(19_999) == texts.find(20_000)
+    }
+}
+
 test "a class tells whether its parent is missing" {
     let dump = SampleDump.new(4)
     dump.open_segment(0x1c)
