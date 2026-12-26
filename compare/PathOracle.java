@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 import kotlin.Pair;
 import kotlin.sequences.SequencesKt;
+import shark.AndroidBuildMirror;
 import shark.AndroidObjectInspectors;
 import shark.AndroidObjectSizeCalculator;
 import shark.AndroidReferenceMatchers;
@@ -21,7 +22,6 @@ import shark.GcRootReference;
 import shark.HeapObject;
 import shark.HprofHeapGraph;
 import shark.HprofIndex;
-import shark.JdkReferenceMatchers;
 import shark.LibraryLeakReferenceMatcher;
 import shark.MatchingGcRootProvider;
 import shark.PathFindingResults;
@@ -35,21 +35,26 @@ import shark.internal.ReferencePathNode;
 /**
  * Prints the paths that Shark finds to leaking objects, in the format of compare/probe.
  *
- * <p>Usage: java -cp "SHARK_CLI/lib/*" compare/PathOracle.java [--visits] [--every N] FILE...
+ * <p>Usage: java -cp "SHARK_CLI/lib/*" compare/PathOracle.java [--visits] [--every N] [--any-build]
+ * FILE...
  *
  * <p>With --visits it also prints each object that the search finds, in order and with its
  * dominator. With --every N it takes each Nth object for a leaking one, because only heap dumps
- * of apps have real ones.
+ * of apps have real ones. With --any-build a heap dump that does not come from Android counts as
+ * one of SDK 0, and without it such a heap dump fails.
  */
 public class PathOracle {
 
   public static void main(String[] args) throws Exception {
     boolean withVisits = false;
+    boolean anyBuild = false;
     int every = 0;
     int next = 0;
     while (next < args.length && args[next].startsWith("--")) {
       if (args[next].equals("--visits")) {
         withVisits = true;
+      } else if (args[next].equals("--any-build")) {
+        anyBuild = true;
       } else if (args[next].equals("--every") && next + 1 < args.length) {
         next++;
         every = Integer.parseInt(args[next]);
@@ -59,7 +64,7 @@ public class PathOracle {
       next++;
     }
     if (next >= args.length) {
-      System.err.println("usage: PathOracle [--visits] [--every N] FILE...");
+      System.err.println("usage: PathOracle [--visits] [--every N] [--any-build] FILE...");
       System.exit(2);
     }
     for (; next < args.length; next++) {
@@ -67,7 +72,7 @@ public class PathOracle {
       StringBuilder out = new StringBuilder();
       try (CloseableHeapGraph graph = HprofHeapGraph.Companion.openHeapGraph(
           new File(args[next]), null, HprofIndex.Companion.defaultIndexedGcRootTags())) {
-        new PathOracle(graph, out).print(withVisits, every);
+        new PathOracle(graph, out).print(withVisits, every, anyBuild);
         System.out.print(out);
       } catch (RuntimeException e) {
         System.out.println("Failed");
@@ -86,11 +91,13 @@ public class PathOracle {
     this.out = out;
   }
 
-  private void print(boolean withVisits, int every) throws Exception {
-    // The matchers for Android fail when a heap dump does not tell the version of Android.
-    List<ReferenceMatcher> matchers = graph.findClassByName("android.os.Build") == null
-        ? JdkReferenceMatchers.getDefaults()
-        : AndroidReferenceMatchers.getAppDefaults();
+  private void print(boolean withVisits, int every, boolean anyBuild) throws Exception {
+    if (anyBuild && graph.findClassByName("android.os.Build") == null) {
+      // Shark looks here before it reads the version of Android from the heap dump.
+      graph.getContext().getOrPut(
+          AndroidBuildMirror.class.getName(), () -> new AndroidBuildMirror("", 0, ""));
+    }
+    List<ReferenceMatcher> matchers = AndroidReferenceMatchers.getAppDefaults();
     ReferenceReader<HeapObject> reader =
         new AndroidReferenceReaderFactory(matchers).createFor(graph);
     MatchingGcRootProvider roots = new MatchingGcRootProvider(matchers);

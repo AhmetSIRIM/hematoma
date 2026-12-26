@@ -1,32 +1,39 @@
 namespace probe
 
-const USAGE: str = "usage: probe [--visits] [--every N] <file.hprof>..."
+const USAGE: str = "usage: probe [--visits] [--every N] [--any-build] <file.hprof>..."
 
 /// Prints the paths in each heap dump in the format of compare/PathOracle.java, which describes
 /// the options.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let with_visits = false
+    let any_build = false
     let every: u64 = 0
     let files: Vec<str> = []
     let expects_number = false
     for arg in std.os.args() {
         if expects_number {
-            every = std.num.parse_u64(arg) ?? 0
+            let .Some(number) = (try std.num.parse_u64(arg)).ok() else {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2
+            }
+            every = number
             expects_number = false
         } else if arg == "--visits" {
             with_visits = true
+        } else if arg == "--any-build" {
+            any_build = true
         } else if arg == "--every" {
             expects_number = true
         } else {
             files.push(arg.clone())
         }
     }
-    if files.is_empty() {
+    if files.is_empty() || expects_number {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
     for file in files {
-        let text = try { path_text(file, with_visits, every)? } catch {
+        let text = try { path_text(file, with_visits, every, any_build)? } catch {
             e => {
                 std.sys.Stdio.eprintln("$file: $e")
                 "Failed\n"
@@ -42,11 +49,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     0
 }
 
-priv fn path_text(path: str, with_visits: bool, every: u64) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+priv fn path_text(path: str, with_visits: bool, every: u64, any_build: bool) -> str needs { std.sys.Fs } fails { heap.HeapError } {
     let dump = heap.Heap.open(path)?
     defer heap.Heap.close(move dump)
     let leaking = if every > 0 { each_nth(dump.index.objects, every) } else { leaks.find_leaking_objects(mut dump)? }
-    let found = paths.find_leak_paths(mut dump, leaking, build_of(mut dump)?)?
+    let found = paths.find_leak_paths(mut dump, leaking, build_of(mut dump, any_build)?)?
     let text = ""
     if with_visits {
         for number in 1..found.tree.objects.len() {
@@ -69,24 +76,29 @@ priv fn path_text(path: str, with_visits: bool, every: u64) -> str needs { std.s
     text
 }
 
-/// Heap dumps that do not come from Android have none of its classes, so any version will do.
-priv fn build_of(mut dump: heap.Heap) -> paths.AndroidBuild needs { std.sys.Fs } fails { heap.HeapError } {
-    if dump.class_named(dump.name("android.os.Build")?).is_none() {
+/// With `any_build`, a heap dump that does not come from Android counts as one of SDK 0.
+priv fn build_of(mut dump: heap.Heap, any_build: bool) -> paths.AndroidBuild needs { std.sys.Fs } fails { heap.HeapError } {
+    if any_build && dump.class_named(dump.name("android.os.Build")?).is_none() {
         return paths.AndroidBuild { manufacturer: "", id: "", sdk: 0 }
     }
     paths.AndroidBuild.read(mut dump)?
 }
 
-/// Each n-th object, counted in the order of Shark: by kind and then by id.
+/// Each n-th object, counted in the order of Shark: by kind and then by id. Of objects that share
+/// an id it is the one that a reference finds.
 priv fn each_nth(objects: hprof.ObjectTable, every: u64) -> Vec<u32> {
     let kinds: [hprof.ObjectKind; 4] = [.Class, .Instance, .ObjectArray, .PrimitiveArray]
     let chosen: Vec<u32> = []
+    let is_chosen = paths.ObjectSet.new(objects.len())
     let place: u64 = 0
     for kind in kinds {
         for i in 0..objects.len() {
             if objects.kind(i.to_u32()) == kind {
                 if place % every == 0 {
-                    chosen.push(i.to_u32())
+                    let object = objects.find(objects.id(i.to_u32())) ?? i.to_u32()
+                    if is_chosen.insert(object) {
+                        chosen.push(object)
+                    }
                 }
                 place += 1
             }
