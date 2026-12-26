@@ -78,6 +78,7 @@ public class Oracle {
     for (long id : finder.findLeakingObjectIds(graph)) {
       names.put(id & mask, className(graph.findObjectById(id)));
     }
+    System.out.println("Leaking objects: " + names.size());
     names.forEach((id, name) -> System.out.println(Long.toHexString(id) + " " + name));
   }
 
