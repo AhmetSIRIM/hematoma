@@ -55,7 +55,7 @@ pub fn ReferenceReader.new(mut heap: heap.Heap, matchers: [ReferenceMatcher], bu
         layouts
         virtual_readers: VirtualReaders.new(mut heap)?
         locals: ThreadLocals.new(heap.index.roots)
-        is_thread: thread_classes(mut heap)?
+        is_thread: thread_classes(mut heap, parents_first)?
         thread_name: heap.key("java.lang.Thread", "name")?
         skipped_statics: move skipped_statics
         skips_elements: Vec.filled(heap.index.classes.len(), Option<bool>.None)
@@ -79,31 +79,23 @@ priv fn new_activities_place(matchers: [ReferenceMatcher]) -> u32 {
     hprof.NONE
 }
 
-/// Whether each class is the thread class that Shark finds, or extends it.
-priv fn thread_classes(mut heap: heap.Heap) -> Vec<bool> needs { std.sys.Fs } fails { heap.HeapError } {
-    let count = heap.index.classes.len()
-    let is_thread = Vec.filled(count, false)
-    let .Some(thread) = heap.class_named(heap.name("java.lang.Thread")?) else { return is_thread }
-    let is_known = Vec.filled(count, false)
+/// Whether each class is the thread class that Shark finds, or extends it. Shark asks this for all
+/// classes, so it fails when any of them has a parent that is not in the heap dump.
+priv fn thread_classes(mut dump: heap.Heap, parents_first: [u32]) -> Vec<bool> needs { std.sys.Fs } fails { heap.HeapError } {
+    let classes = dump.index.classes
+    let is_thread = Vec.filled(classes.len(), false)
+    let .Some(thread) = dump.class_named(dump.name("java.lang.Thread")?) else { return is_thread }
     is_thread[thread.to_u64()] = true
-    is_known[thread.to_u64()] = true
-    let walked: Vec<u32> = []
-    for i in 0..count {
-        let next: Option<u32> = .Some(i.to_u32())
-        let answer = false
-        while next is .Some(class) {
-            if is_known[class.to_u64()] {
-                answer = is_thread[class.to_u64()]
-                break
-            }
-            is_known[class.to_u64()] = true
-            walked.push(class)
-            next = heap.index.classes.parent(class)
+    for class in parents_first {
+        if class == thread {
+            continue
         }
-        for class in walked {
-            is_thread[class.to_u64()] = answer
+        if classes.lacks_parent(class) {
+            fail heap.HeapError.NoParent(classes.id(class))
         }
-        walked.clear()
+        if classes.parent(class) is .Some(parent) {
+            is_thread[class.to_u64()] = is_thread[parent.to_u64()]
+        }
     }
     is_thread
 }

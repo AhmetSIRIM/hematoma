@@ -227,3 +227,15 @@ test "a dump that does not tell the version of Android is refused" {
     let sample = heap.SampleHeap.new(4)
     assert failure(sample)? == "class ${r"android.os.Build$VERSION"} is not in the heap dump"
 }
+
+test "a class that extends a missing one matters once there are threads" {
+    for with_thread in [true, false] {
+        let sample = phone_sample(4)
+        lose_class(mut sample, "p.Gone")
+        let _ = sample.class("p.Orphan", "p.Gone", [])
+        if with_thread {
+            let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+        }
+        assert failure(sample)?.contains("the parent of class") == with_thread
+    }
+}

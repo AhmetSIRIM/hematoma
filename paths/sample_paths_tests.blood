@@ -35,6 +35,11 @@ fn lose_name(mut sample: heap.SampleHeap, name: str) {
     sample.texts.push(name.clone())
 }
 
+/// Lets classes extend this one, although the dump does not hold it.
+fn lose_class(mut sample: heap.SampleHeap, name: str) {
+    sample.classes.push(heap.SampleClass { id: 0x7777, name: name.clone(), parent: "", fields: [] })
+}
+
 /// An instance with these bytes for all values together.
 fn raw_instance(mut sample: heap.SampleHeap, class: str, values: [u8]) -> u64 {
     let id = sample.next_id()

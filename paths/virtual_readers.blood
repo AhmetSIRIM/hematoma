@@ -86,16 +86,7 @@ pub fn VirtualReaders.new(mut heap: heap.Heap) -> VirtualReaders needs { std.sys
 }
 
 priv fn VirtualReaders.add_android(mut readers: VirtualReaders, mut heap: heap.Heap) needs { std.sys.Fs } fails { heap.HeapError } {
-    let activity_thread = declaring_class(mut heap, ACTIVITY_THREAD, [NEW_ACTIVITIES])?
-    let record = declaring_class(mut heap, ACTIVITY_RECORD, ["nextIdle", "activity"])?
-    if activity_thread.is_some() && record.is_some() {
-        readers.add(activity_thread, .NewActivities(heap.key(ACTIVITY_THREAD, NEW_ACTIVITIES)?))
-        readers.add(record, .ActivityRecord {
-            next: heap.key(ACTIVITY_RECORD, "nextIdle")?
-            activity: heap.key(ACTIVITY_RECORD, "activity")?
-            destroyed: heap.key("android.app.Activity", "mDestroyed")?
-        })
-    }
+    readers.add_new_activities(mut heap)?
     readers.add(declaring_class(mut heap, "android.os.MessageQueue", [])?, .MessageQueue {
         first: heap.key("android.os.MessageQueue", "mMessages")?
         next: heap.key("android.os.Message", "next")?
@@ -119,6 +110,27 @@ priv fn VirtualReaders.add_android(mut readers: VirtualReaders, mut heap: heap.H
         readers.add(declaring_class(mut heap, "androidx.arch.core.internal.FastSafeIterableMap", [])?, reader)
     }
     readers.add(declaring_class(mut heap, "android.util.ArraySet", [])?, .ArraySet(heap.key("android.util.ArraySet", "mArray")?))
+}
+
+priv fn VirtualReaders.add_new_activities(mut readers: VirtualReaders, mut dump: heap.Heap) needs { std.sys.Fs } fails { heap.HeapError } {
+    let activity_thread = declaring_class(mut dump, ACTIVITY_THREAD, [NEW_ACTIVITIES])?
+    if activity_thread.is_none() {
+        return
+    }
+    let .Some(record) = declaring_class(mut dump, ACTIVITY_RECORD, [])? else { return }
+    // Here Shark reads the names of all fields, whether it finds what it looks for or not.
+    if dump.index.classes.fields(record).any({ field => field.name == hprof.NONE }) {
+        fail heap.HeapError.NoName(dump.index.classes.id(record))
+    }
+    if declaring_class(mut dump, ACTIVITY_RECORD, ["nextIdle", "activity"])?.is_none() {
+        return
+    }
+    readers.add(activity_thread, .NewActivities(dump.key(ACTIVITY_THREAD, NEW_ACTIVITIES)?))
+    readers.add(.Some(record), .ActivityRecord {
+        next: dump.key(ACTIVITY_RECORD, "nextIdle")?
+        activity: dump.key(ACTIVITY_RECORD, "activity")?
+        destroyed: dump.key("android.app.Activity", "mDestroyed")?
+    })
 }
 
 /// The collections of OpenJDK, which Android has used since version 7.
@@ -228,13 +240,16 @@ priv fn VirtualReaders.add_weak_map(mut readers: VirtualReaders, mut heap: heap.
     })
 }
 
-/// The class that Shark finds by this name, if it declares fields with all of these names.
-priv fn declaring_class(mut heap: heap.Heap, class_name: str, field_names: [str]) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
-    let .Some(class) = heap.class_named(heap.name(class_name)?) else { return .None }
+/// The class that Shark finds by this name, if it declares fields with all of these names. Shark
+/// reads the names of its fields up to the wanted one, so it fails at one without a name.
+priv fn declaring_class(mut dump: heap.Heap, class_name: str, field_names: [str]) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = dump.class_named(dump.name(class_name)?) else { return .None }
     for field_name in field_names {
-        let .Some(name) = text_number(mut heap, field_name)? else { return .None }
-        if !heap.index.classes.fields(class).any({ field => field.name == name }) {
-            return .None
+        let wanted = text_number(mut dump, field_name)? ?? hprof.NONE
+        let fields = dump.index.classes.fields(class)
+        let .Some(i) = fields.find_index { field => field.name == hprof.NONE || field.name == wanted } else { return .None }
+        if fields[i].name == hprof.NONE {
+            fail heap.HeapError.NoName(dump.index.classes.id(class))
         }
     }
     .Some(class)

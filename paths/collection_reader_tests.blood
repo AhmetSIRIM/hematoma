@@ -330,3 +330,22 @@ test "collections that share too many entries are refused" {
     hold(mut sample, sample.object_array(ARRAY, sets))
     assert failure(sample)? == "the objects refer to each other in too many ways to follow them all"
 }
+
+test "a class that tells how to read collections must name its fields" {
+    // The names before the one that tells it are read, and those behind it are not.
+    for (first, second, fails) in [("lost", "table", true), ("table", "lost", false)] {
+        let sample = phone_sample(4)
+        lose_name(mut sample, "lost")
+        let _ = sample.class("java.util.concurrent.ConcurrentHashMap", OBJECT, [(first.clone(), REFERENCE), (second.clone(), REFERENCE)])
+        assert failure(sample)?.contains("has no name") == fails
+    }
+    for with_thread in [true, false] {
+        let sample = phone_sample(4)
+        lose_name(mut sample, "lost")
+        if with_thread {
+            let _ = sample.class("android.app.ActivityThread", OBJECT, [("mNewActivities", REFERENCE)])
+        }
+        let _ = sample.class(r"android.app.ActivityThread$ActivityClientRecord", OBJECT, [("nextIdle", REFERENCE), ("activity", REFERENCE), ("lost", INT)])
+        assert failure(sample)?.contains("has no name") == with_thread
+    }
+}
