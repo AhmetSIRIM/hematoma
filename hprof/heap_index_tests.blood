@@ -125,3 +125,20 @@ test "a parent id of 0 means no parent, even when a class has the id 0" {
     assert classes.parent(classes.find(0) ?? NONE).is_none()
     assert classes.parent(classes.find(5) ?? NONE).is_none()
 }
+
+test "the length of the end record is ignored, and what follows it is read" {
+    let dump = SampleDump.new(4)
+    dump.top_level(0x2c, 77_000)
+    dump.open_segment(0x1c)
+    dump.plain_class(5, 0)
+    dump.close_segment()
+    dump.top_level(0x2c, 0)
+    assert index_of(dump.bytes)?.classes.len() == 1
+    // Shark reads the body as the next record too, so a body that is not one is an error.
+    let damaged = SampleDump.new(4)
+    damaged.top_level(0x2c, 3)
+    for byte in b"abc" {
+        damaged.bytes.push_byte(byte)
+    }
+    assert !refusal_of(damaged.bytes)?.is_empty()
+}

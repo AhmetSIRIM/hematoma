@@ -61,6 +61,11 @@ priv fn HeapRecords.next_top_level(mut records: HeapRecords, mut file: HeapFile)
     let tag = file.read_u8(start)?
     let len = file.read_u32(start + 5)?.to_u64()
     let body = start + 9
+    if tag == 0x2c {
+        // The end of a heap dump has no body. Like Shark, go on right after it whatever its length says.
+        records.at = body
+        return .None
+    }
     let end = body + len
     if end > file.len {
         fail .CutShort(start)
