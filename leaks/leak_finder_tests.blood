@@ -414,11 +414,17 @@ test "a context whose class has a gap stops the search" {
 }
 
 test "a class without a name stops the search although its parent has a rule" {
-    let sample = heap.SampleHeap.new(4)
-    let fragment = sample.class("android.app.Fragment", OBJECT, [("mFragmentManager", REFERENCE)])
+    let sample = android_sample(4)
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    // Views have the first rule, and this one would be leaking.
     sample.dump.open_segment(0x1c)
-    sample.dump.plain_class(0x700_000, fragment)
-    sample.dump.instance(0x700_010, 0x700_000, [0, 0, 0, 0])
+    sample.dump.plain_class(0x700_000, sample.class_id("android.view.View"))
+    sample.dump.instance(0x700_010, 0x700_000, [])
+    let len_at = sample.dump.bytes.len() - 4
+    for value in [0u64, dead, 0, 0] {
+        sample.dump.id(value)
+    }
+    sample.dump.bytes.put_u32_be(len_at, 16)
     sample.dump.close_segment()
     assert failure(sample)? == "class 700000 or one of its fields has no name"
 }
