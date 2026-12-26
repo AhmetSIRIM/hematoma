@@ -1,0 +1,50 @@
+namespace hprof
+
+/// The names in a heap dump: of classes, fields and more. The text itself stays in the file.
+pub struct TextTable {
+    priv ids: SortedIds
+    priv positions: Vec<u32>
+    priv lengths: Vec<u32>
+}
+
+pub fn TextTable.len(texts: TextTable) -> u64 {
+    texts.ids.len()
+}
+
+/// The index of the text with this id.
+pub fn TextTable.find(texts: TextTable, id: u64) -> Option<u32> {
+    texts.ids.find(id)
+}
+
+/// The bytes of a text, until the next read.
+pub fn TextTable.bytes(texts: TextTable, mut file: HeapFile, text: u32) -> [u8] needs { std.sys.Fs } fails { DumpError } {
+    file.view(texts.positions[text.to_u64()].to_u64(), texts.lengths[text.to_u64()].to_u64())?
+}
+
+/// Collects the texts in the order of the file.
+pub struct TextTableBuilder {
+    priv ids: IdColumn
+    priv positions: Vec<u32>
+    priv lengths: Vec<u32>
+}
+
+pub fn TextTableBuilder.new(id_size: u64) -> TextTableBuilder {
+    TextTableBuilder { ids: IdColumn.with_capacity(id_size, 0), positions: [], lengths: [] }
+}
+
+pub fn TextTableBuilder.push(mut builder: TextTableBuilder, id: u64, at: u64, len: u64) {
+    builder.ids.push(id)
+    builder.positions.push(at.to_u32())
+    builder.lengths.push(len.to_u32())
+}
+
+/// When an id is used again, the last text counts.
+pub fn TextTableBuilder.finish(move builder: TextTableBuilder) -> TextTable {
+    let TextTableBuilder { ids, positions, lengths } = move builder
+    let places = ids.last_places(ids.sorted_places())
+    TextTable {
+        ids: SortedIds.from_places(ids, places)
+        positions: [positions[place.to_u64()] for place in places]
+        lengths: [lengths[place.to_u64()] for place in places]
+    }
+}

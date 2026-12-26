@@ -1,0 +1,146 @@
+namespace hprof
+
+@derive(Copy, Eq, Show)
+pub enum ObjectKind {
+    Class
+    Instance
+    ObjectArray
+    PrimitiveArray
+}
+
+/// Every object of the heap dump. An object's index is its place among all objects by id.
+///
+/// The objects of one kind in the order of their index are in the order Shark lists them.
+pub struct ObjectTable {
+    priv ids: SortedIds
+    priv positions: Vec<u32>
+    priv shapes: Vec<Shape>
+}
+
+/// The kind of an object in the upper 2 bits, and below it what the kind needs: the class of a
+/// class object, an instance or an object array, or the type of a primitive array's elements.
+@derive(Copy)
+priv struct Shape {
+    bits: u32
+}
+
+const SHAPE_DETAIL: u32 = 0x3fff_ffff
+
+priv fn Shape.new(kind: ObjectKind, detail: u32) -> Shape {
+    let code: u32 = match kind {
+        .Class => 0
+        .Instance => 1
+        .ObjectArray => 2
+        .PrimitiveArray => 3
+    }
+    // A class takes more than 4 bytes in a file of at most 4 GiB, so its number fits in 30 bits.
+    Shape { bits: (code << 30) | (detail & SHAPE_DETAIL) }
+}
+
+pub fn ObjectTable.len(objects: ObjectTable) -> u64 {
+    objects.ids.len()
+}
+
+/// The index of the object with this id.
+pub fn ObjectTable.find(objects: ObjectTable, id: u64) -> Option<u32> {
+    objects.ids.find(id)
+}
+
+pub fn ObjectTable.id(objects: ObjectTable, object: u32) -> u64 {
+    objects.ids.at(object.to_u64())
+}
+
+/// Where the record of the object starts in the file, just after its tag.
+pub fn ObjectTable.position(objects: ObjectTable, object: u32) -> u64 {
+    objects.positions[object.to_u64()].to_u64()
+}
+
+@inline
+pub fn ObjectTable.kind(objects: ObjectTable, object: u32) -> ObjectKind {
+    match objects.shapes[object.to_u64()].bits >> 30 {
+        0 => .Class
+        1 => .Instance
+        2 => .ObjectArray
+        _ => .PrimitiveArray
+    }
+}
+
+/// The class that a class object stands for, the class of an instance, or the type of an object
+/// array. `None` for a primitive array, and when the heap dump does not name the class.
+@inline
+pub fn ObjectTable.class(objects: ObjectTable, object: u32) -> Option<u32> {
+    let bits = objects.shapes[object.to_u64()].bits
+    let class = bits & SHAPE_DETAIL
+    if (bits >> 30) == 3 || class == SHAPE_DETAIL { .None } else { .Some(class) }
+}
+
+/// The type of the elements of a primitive array.
+pub fn ObjectTable.element_type(objects: ObjectTable, object: u32) -> Option<ValueType> {
+    let bits = objects.shapes[object.to_u64()].bits
+    if (bits >> 30) == 3 { ValueType.from_code((bits & SHAPE_DETAIL).to_u8()) } else { .None }
+}
+
+pub fn ObjectTable.count(objects: ObjectTable, kind: ObjectKind) -> u64 {
+    let code = Shape.new(kind, 0).bits >> 30
+    let count: u64 = 0
+    for shape in objects.shapes {
+        if (shape.bits >> 30) == code {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Collects the objects in the order of the file.
+pub struct ObjectTableBuilder {
+    priv ids: IdColumn
+    priv positions: Vec<u32>
+    /// The id of the class, or the code of the element type.
+    priv details: IdColumn
+    priv kinds: Vec<ObjectKind>
+}
+
+/// Bytes in the shortest record of an object: an empty primitive array.
+const MIN_OBJECT_LEN: u64 = 14
+
+pub fn ObjectTableBuilder.new(id_size: u64, file_len: u64) -> ObjectTableBuilder {
+    // Room for the most objects the file can hold. Only the part that is used costs memory.
+    let most = file_len / MIN_OBJECT_LEN
+    ObjectTableBuilder {
+        ids: IdColumn.with_capacity(id_size, most)
+        positions: Vec.with_capacity(most)
+        details: IdColumn.with_capacity(id_size, most)
+        kinds: Vec.with_capacity(most)
+    }
+}
+
+@inline
+pub fn ObjectTableBuilder.push(mut builder: ObjectTableBuilder, kind: ObjectKind, id: u64, at: u64, detail: u64) {
+    builder.ids.push(id)
+    builder.positions.push(at.to_u32())
+    builder.details.push(detail)
+    builder.kinds.push(kind)
+}
+
+pub fn ObjectTableBuilder.finish(move builder: ObjectTableBuilder, classes: ClassTable) -> ObjectTable {
+    let ObjectTableBuilder { ids, positions, details, kinds } = move builder
+    let places = ids.sorted_places()
+    let shapes = Vec.with_capacity<Shape>(places.len())
+    for place in places {
+        let i = place.to_u64()
+        let detail = match kinds[i] {
+            .PrimitiveArray => details.at(i).to_u32()
+            _ => classes.find(details.at(i)) ?? NONE
+        }
+        shapes.push(Shape.new(kinds[i], detail))
+    }
+    let sorted_positions = Vec.with_capacity<u32>(places.len())
+    for place in places {
+        sorted_positions.push(positions[place.to_u64()])
+    }
+    ObjectTable {
+        ids: SortedIds.from_places(ids, places)
+        positions: move sorted_positions
+        shapes: move shapes
+    }
+}

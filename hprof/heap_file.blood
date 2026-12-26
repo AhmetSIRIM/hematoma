@@ -1,0 +1,106 @@
+namespace hprof
+
+/// Positions in a file are kept in 32 bits, so a longer file is refused.
+pub const MAX_FILE_LEN: u64 = 4_294_967_295
+
+/// How much is read at once while moving through the file from front to back.
+const WINDOW_LEN: u64 = 262_144
+
+/// How much is read after a jump, when the next read may be somewhere else again.
+const JUMP_LEN: u64 = 4096
+
+/// An open heap dump. This is the only code that knows how its bytes are read: a window of the
+/// file is held in memory and moves with the reads, so memory use does not grow with the file.
+pub linear struct HeapFile {
+    priv fd: std.os.Fd
+    pub len: u64
+    priv window: std.bytes.Bytes
+    priv window_at: u64
+}
+
+pub fn HeapFile.open(path: str) -> HeapFile needs { std.sys.Fs } fails { DumpError } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        errdefer std.sys.Fs.close_quiet(move fd)
+        let stat = std.sys.Fs.stat_fd(fd)?
+        if stat.kind != .File {
+            fail DumpError.NotAFile
+        }
+        if stat.len > MAX_FILE_LEN {
+            fail DumpError.TooLarge(stat.len)
+        }
+        HeapFile { fd: move fd, len: stat.len, window: std.bytes.Bytes.new(), window_at: 0 }
+    } catch {
+        std.sys.IoError { kind, .. } => fail DumpError.Unreadable(kind)
+        _ => ?
+    }
+}
+
+pub fn HeapFile.close(move file: HeapFile) needs { std.sys.Fs } {
+    let HeapFile { fd, .. } = move file
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// The `count` bytes at `at`, until the next read.
+pub fn HeapFile.view(mut file: HeapFile, at: u64, count: u64) -> [u8] needs { std.sys.Fs } fails { DumpError } {
+    let from = file.offset_of(at, count)?
+    file.window.view_range(from, from + count)
+}
+
+@inline
+pub fn HeapFile.read_u8(mut file: HeapFile, at: u64) -> u8 needs { std.sys.Fs } fails { DumpError } {
+    let from = file.offset_of(at, 1)?
+    file.window.view_of()[from]
+}
+
+@inline
+pub fn HeapFile.read_u16(mut file: HeapFile, at: u64) -> u16 needs { std.sys.Fs } fails { DumpError } {
+    let from = file.offset_of(at, 2)?
+    std.bytes.load_u16_be(file.window, from)
+}
+
+@inline
+pub fn HeapFile.read_u32(mut file: HeapFile, at: u64) -> u32 needs { std.sys.Fs } fails { DumpError } {
+    let from = file.offset_of(at, 4)?
+    std.bytes.load_u32_be(file.window, from)
+}
+
+@inline
+pub fn HeapFile.read_u64(mut file: HeapFile, at: u64) -> u64 needs { std.sys.Fs } fails { DumpError } {
+    let from = file.offset_of(at, 8)?
+    std.bytes.load_u64_be(file.window, from)
+}
+
+/// Reads an id of `size` bytes, which is 4 or 8.
+@inline
+pub fn HeapFile.read_id(mut file: HeapFile, at: u64, size: u64) -> u64 needs { std.sys.Fs } fails { DumpError } {
+    if size == 4 { file.read_u32(at)?.to_u64() } else { file.read_u64(at)? }
+}
+
+/// Where the `count` bytes at `at` start in the window.
+@inline
+priv fn HeapFile.offset_of(mut file: HeapFile, at: u64, count: u64) -> u64 needs { std.sys.Fs } fails { DumpError } {
+    if at < file.window_at || at + count > file.window_at + file.window.len() {
+        file.move_window(at, count)?
+    }
+    at - file.window_at
+}
+
+@inline(never)
+priv fn HeapFile.move_window(mut file: HeapFile, at: u64, count: u64) needs { std.sys.Fs } fails { DumpError } {
+    if at > file.len || count > file.len - at {
+        fail .CutShort(at)
+    }
+    let is_next = at >= file.window_at && at <= file.window_at + file.window.len()
+    let wanted = std.num.max(count, if is_next { WINDOW_LEN } else { JUMP_LEN })
+    let len = std.num.min(wanted, file.len - at)
+    file.window.clear()
+    file.window_at = at
+    let got = try { std.sys.Fs.read_at(file.fd, at, len, mut file.window)? } catch {
+        std.sys.IoError { kind, .. } => fail DumpError.Unreadable(kind)
+    }
+    // The file can shrink while it is read.
+    if got < count {
+        fail .CutShort(at)
+    }
+}

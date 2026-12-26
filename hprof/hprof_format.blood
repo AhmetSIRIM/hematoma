@@ -1,0 +1,184 @@
+namespace hprof
+
+/// The start of a heap dump, before its first record.
+@derive(Copy, Eq)
+pub struct DumpHeader {
+    /// Bytes in an id: 4 on Android, usually 8 on a desktop JVM.
+    pub id_size: u64
+    /// Android writes class names with dots, a desktop JVM with slashes.
+    pub is_android: bool
+    pub records_at: u64
+}
+
+/// The longest known format name with the zero byte that ends it.
+const MAX_FORMAT_LEN: u64 = 19
+
+pub fn DumpHeader.read(mut file: HeapFile) -> DumpHeader needs { std.sys.Fs } fails { DumpError } {
+    let start = file.view(0, std.num.min(file.len, MAX_FORMAT_LEN))?
+    let end = start.find_byte(0, start.len(), 0)
+    let name = start[..end]
+    let is_android = name == b"JAVA PROFILE 1.0.3"
+    let is_known = is_android || name == b"JAVA PROFILE 1.0.2" || name == b"JAVA PROFILE 1.0.1" || name == b"JAVA PROFILE 1.0"
+    if end == start.len() || !is_known {
+        fail .NotADump
+    }
+    let size = file.read_u32(end + 1)?
+    if size != 4 && size != 8 {
+        fail .BadIdSize(size)
+    }
+    // The time of the dump, 8 bytes, follows the id size.
+    let records_at = end + 13
+    if records_at > file.len {
+        fail .CutShort(end + 5)
+    }
+    DumpHeader { id_size: size.to_u64(), is_android, records_at }
+}
+
+/// The type of a field, a static field or an array element.
+@derive(Copy, Eq)
+pub enum ValueType {
+    Reference
+    Boolean
+    Char
+    Float
+    Double
+    Byte
+    Short
+    Int
+    Long
+}
+
+pub fn ValueType.from_code(code: u8) -> Option<ValueType> {
+    match code {
+        2 => .Some(.Reference)
+        4 => .Some(.Boolean)
+        5 => .Some(.Char)
+        6 => .Some(.Float)
+        7 => .Some(.Double)
+        8 => .Some(.Byte)
+        9 => .Some(.Short)
+        10 => .Some(.Int)
+        11 => .Some(.Long)
+        _ => .None
+    }
+}
+
+pub fn ValueType.code(t: ValueType) -> u8 {
+    match t {
+        .Reference => 2
+        .Boolean => 4
+        .Char => 5
+        .Float => 6
+        .Double => 7
+        .Byte => 8
+        .Short => 9
+        .Int => 10
+        .Long => 11
+    }
+}
+
+/// Bytes in one value of this type.
+pub fn ValueType.size(t: ValueType, id_size: u64) -> u64 {
+    match t {
+        .Reference => id_size
+        .Boolean | .Byte => 1
+        .Char | .Short => 2
+        .Float | .Int => 4
+        .Double | .Long => 8
+    }
+}
+
+/// What keeps an object alive, under Shark's names and in Shark's order.
+@derive(Copy, Eq)
+pub enum RootKind {
+    Unknown
+    JniGlobal
+    JniLocal
+    JavaFrame
+    NativeStack
+    StickyClass
+    ThreadBlock
+    MonitorUsed
+    ThreadObject
+    ReferenceCleanup
+    VmInternal
+    JniMonitor
+    InternedString
+    Finalizing
+    Debugger
+    Unreachable
+}
+
+pub const ROOT_KINDS: [RootKind; 16] = [
+    .Unknown, .JniGlobal, .JniLocal, .JavaFrame, .NativeStack, .StickyClass, .ThreadBlock, .MonitorUsed,
+    .ThreadObject, .ReferenceCleanup, .VmInternal, .JniMonitor, .InternedString, .Finalizing, .Debugger, .Unreachable,
+]
+
+pub fn RootKind.name(kind: RootKind) -> str {
+    match kind {
+        .Unknown => "Unknown"
+        .JniGlobal => "JniGlobal"
+        .JniLocal => "JniLocal"
+        .JavaFrame => "JavaFrame"
+        .NativeStack => "NativeStack"
+        .StickyClass => "StickyClass"
+        .ThreadBlock => "ThreadBlock"
+        .MonitorUsed => "MonitorUsed"
+        .ThreadObject => "ThreadObject"
+        .ReferenceCleanup => "ReferenceCleanup"
+        .VmInternal => "VmInternal"
+        .JniMonitor => "JniMonitor"
+        .InternedString => "InternedString"
+        .Finalizing => "Finalizing"
+        .Debugger => "Debugger"
+        .Unreachable => "Unreachable"
+    }
+}
+
+pub fn RootKind.from_tag(tag: u8) -> Option<RootKind> {
+    match tag {
+        0xff => .Some(.Unknown)
+        0x01 => .Some(.JniGlobal)
+        0x02 => .Some(.JniLocal)
+        0x03 => .Some(.JavaFrame)
+        0x04 => .Some(.NativeStack)
+        0x05 => .Some(.StickyClass)
+        0x06 => .Some(.ThreadBlock)
+        0x07 => .Some(.MonitorUsed)
+        0x08 => .Some(.ThreadObject)
+        0x89 => .Some(.InternedString)
+        0x8a => .Some(.Finalizing)
+        0x8b => .Some(.Debugger)
+        0x8c => .Some(.ReferenceCleanup)
+        0x8d => .Some(.VmInternal)
+        0x8e => .Some(.JniMonitor)
+        0x90 => .Some(.Unreachable)
+        _ => .None
+    }
+}
+
+/// Whether Shark looks for leaks from this kind of root. It leaves out the others by default.
+pub fn RootKind.is_followed(kind: RootKind) -> bool {
+    match kind {
+        .JniGlobal | .JniLocal | .JavaFrame | .NativeStack | .StickyClass => true
+        .ThreadBlock | .MonitorUsed | .ThreadObject | .JniMonitor => true
+        .Unknown | .ReferenceCleanup | .VmInternal | .InternedString => false
+        .Finalizing | .Debugger | .Unreachable => false
+    }
+}
+
+/// Whether the number of a thread follows the id of the object.
+pub fn RootKind.has_thread(kind: RootKind) -> bool {
+    kind is .JniLocal | .JavaFrame | .NativeStack | .ThreadBlock | .ThreadObject
+}
+
+/// Bytes in a root record after its tag.
+pub fn RootKind.record_size(kind: RootKind, id_size: u64) -> u64 {
+    match kind {
+        .JniGlobal => id_size + id_size
+        .JniLocal | .JavaFrame | .ThreadObject | .JniMonitor => id_size + 8
+        .NativeStack | .ThreadBlock => id_size + 4
+        .Unknown | .StickyClass | .MonitorUsed | .ReferenceCleanup | .VmInternal => id_size
+        .InternedString | .Finalizing | .Debugger | .Unreachable => id_size
+    }
+}

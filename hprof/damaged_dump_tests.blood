@@ -1,0 +1,162 @@
+namespace hprof
+
+/// Positions where a record outside a segment starts, and the end of the file.
+fn record_starts(bytes: [u8]) -> Vec<u64> {
+    let starts = []
+    let at: u64 = 31
+    while at < bytes.len() {
+        starts.push(at)
+        at += 9 + std.bytes.load_u32_be(bytes, at + 5).to_u64()
+    }
+    starts.push(at)
+    starts
+}
+
+test "a dump cut at any byte is refused, except between two records" {
+    for id_size in [4u64, 8] {
+        let dump = full_dump(id_size)
+        let bytes = dump.bytes.view_of()
+        let starts = record_starts(bytes)
+        assert starts[starts.len() - 1] == bytes.len()
+        for len in 0..=bytes.len() {
+            let refusal = refusal_of(bytes[..len])?
+            assert refusal.is_empty() == starts.contains(len)
+        }
+    }
+}
+
+test "random changes never trap" {
+    let rng = std.rand.seeded(2024)
+    for id_size in [4u64, 8] {
+        let dump = full_dump(id_size)
+        let refused: u64 = 0
+        for _ in 0..4000u64 {
+            let bytes = dump.bytes.view_of().to_vec()
+            for _ in 0..1 + rng.next() % 4 {
+                bytes[rng.next() % bytes.len()] = rng.next().to_u8()
+            }
+            if !refusal_of(bytes)?.is_empty() {
+                refused += 1
+            }
+        }
+        assert refused > 0 && refused < 4000
+    }
+}
+
+/// A dump with one segment, whose last bytes are `write`'s to choose.
+fn segment_dump(id_size: u64, write: (mut SampleDump) -> ()) -> SampleDump {
+    let dump = SampleDump.new(id_size)
+    dump.open_segment(0x1c)
+    write(mut dump)
+    dump.close_segment()
+    dump
+}
+
+test "a length or count larger than the file is refused" {
+    for id_size in [4u64, 8] {
+        let text = SampleDump.new(id_size)
+        text.top_level(0x01, 0xffff_ffff)
+        text.id(1)
+        assert refusal_of(text.bytes)?.contains("cut short")
+
+        let segment = SampleDump.new(id_size)
+        segment.top_level(0x1c, 0x7fff_ffff)
+        assert refusal_of(segment.bytes)?.contains("cut short")
+
+        // In each case the length is the last thing before the end of the file.
+        let instance = segment_dump(id_size) { mut dump => dump.instance(1, 2, b"") }
+        instance.bytes.put_u32_be(instance.bytes.len() - 4, 0xffff_ffff)
+        assert refusal_of(instance.bytes)?.contains("cut short")
+
+        let objects = segment_dump(id_size) { mut dump => dump.object_array(1, 2, []) }
+        objects.bytes.put_u32_be(objects.bytes.len() - id_size - 4, 0xffff_ffff)
+        assert refusal_of(objects.bytes)?.contains("cut short")
+
+        let longs = segment_dump(id_size) { mut dump => dump.primitive_array(1, 11, 0xffff_ffff, b"") }
+        assert refusal_of(longs.bytes)?.contains("cut short")
+
+        for from_end in [2u64, 4] {
+            let class = segment_dump(id_size) { mut dump => dump.plain_class(1, 0) }
+            class.bytes.put_u16_be(class.bytes.len() - from_end, 0xffff)
+            assert !refusal_of(class.bytes)?.is_empty()
+        }
+    }
+}
+
+test "a record with a length that does not fit its kind is refused" {
+    let text = SampleDump.new(8)
+    text.top_level(0x01, 7)
+    text.bytes.push_str("1234567")
+    assert refusal_of(text.bytes)?.contains("wrong length")
+    let name = SampleDump.new(4)
+    name.top_level(0x02, 15)
+    name.bytes.push_str("123456789012345")
+    assert refusal_of(name.bytes)?.contains("wrong length")
+}
+
+test "only ids of 4 and 8 bytes are accepted" {
+    for size in [0u64, 1, 2, 3, 5, 16, 0xffff_ffff] {
+        assert refusal_of(SampleDump.new(size).bytes)? == "damaged: ids of $size bytes, expected 4 or 8"
+    }
+}
+
+test "a file in another format is refused" {
+    for text in ["", "J", "JAVA PROFILE 1.0.3", "JAVA PROFILE 1.0.4\0", "\0", "PK\x03\x04 and more than nineteen bytes"] {
+        assert refusal_of(text)?.contains("not a heap dump")
+    }
+}
+
+test "all formats that Shark reads are accepted" {
+    for format in ["JAVA PROFILE 1.0", "JAVA PROFILE 1.0.1", "JAVA PROFILE 1.0.2"] {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(format)
+        bytes.push_byte(0)
+        bytes.push_u32_be(8)
+        bytes.push_u64_be(0)
+        let index = index_of(bytes)?
+        assert !index.header.is_android
+        assert index.objects.len() == 0
+    }
+}
+
+test "unknown kinds of records and values in a segment are refused" {
+    let tag = segment_dump(4) { mut dump => dump.bytes.push_byte(0x44) }
+    assert refusal_of(tag.bytes)? == "damaged: unknown kind of record 68 at byte 40"
+    let without_data = segment_dump(4) { mut dump => dump.bytes.push_byte(0xc3) }
+    assert refusal_of(without_data.bytes)?.contains("unknown kind of record")
+    for code in [0u8, 1, 2, 3, 12, 255] {
+        let array = segment_dump(4) { mut dump => dump.primitive_array(1, code, 0, b"") }
+        assert refusal_of(array.bytes)?.contains("unknown type of value $code")
+    }
+    let field = segment_dump(4) { mut dump =>
+        dump.class_start(1, 0, 8)
+        dump.bytes.push_u16_be(0)
+        dump.bytes.push_u16_be(1)
+        dump.id(1)
+        dump.bytes.push_byte(3)
+    }
+    assert refusal_of(field.bytes)?.contains("unknown type of value 3")
+}
+
+test "classes whose parents form a loop are refused" {
+    let own_parent = segment_dump(4) { mut dump => dump.plain_class(5, 5) }
+    assert refusal_of(own_parent.bytes)? == "damaged: the parents of class 5 lead back to it"
+    let three = segment_dump(8) { mut dump =>
+        dump.plain_class(1, 2)
+        dump.plain_class(2, 3)
+        dump.plain_class(3, 4)
+        dump.plain_class(4, 2)
+    }
+    assert refusal_of(three.bytes)?.contains("lead back to it")
+}
+
+test "a long line of parents is no loop" {
+    let line = segment_dump(4) { mut dump =>
+        for id in 1..=5000u64 {
+            dump.plain_class(id, id - 1)
+        }
+    }
+    let index = index_of(line.bytes)?
+    assert index.classes.parent(4999) == .Some(4998)
+    assert index.classes.parent(0).is_none()
+}

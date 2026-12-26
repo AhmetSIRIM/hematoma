@@ -1,0 +1,202 @@
+namespace hprof
+
+/// A field that each instance of a class has.
+@derive(Copy, Eq)
+pub struct InstanceField {
+    /// The index of its name, or `NONE`.
+    pub name: u32
+    pub value_type: ValueType
+}
+
+/// A static field with its value.
+@derive(Copy, Eq)
+pub struct StaticField {
+    /// The bytes of the value as a number. For a reference, the id of the object.
+    pub bits: u64
+    /// The index of its name, or `NONE`.
+    pub name: u32
+    pub value_type: ValueType
+}
+
+@derive(Copy)
+priv struct ClassEntry {
+    /// The index of its name, or `NONE`.
+    name: u32
+    /// The index of the class it extends, or `NONE`.
+    parent: u32
+    instance_size: u32
+    first_static: u32
+    static_count: u32
+    first_field: u32
+    field_count: u32
+}
+
+/// The classes of the heap dump. A class's index is its place among the classes by id.
+pub struct ClassTable {
+    priv ids: SortedIds
+    priv entries: Vec<ClassEntry>
+    priv statics: Vec<StaticField>
+    priv fields: Vec<InstanceField>
+}
+
+pub fn ClassTable.len(classes: ClassTable) -> u64 {
+    classes.ids.len()
+}
+
+/// The index of the class with this id.
+pub fn ClassTable.find(classes: ClassTable, id: u64) -> Option<u32> {
+    classes.ids.find(id)
+}
+
+pub fn ClassTable.id(classes: ClassTable, class: u32) -> u64 {
+    classes.ids.at(class.to_u64())
+}
+
+/// The index of the name of the class.
+pub fn ClassTable.name(classes: ClassTable, class: u32) -> Option<u32> {
+    let name = classes.entries[class.to_u64()].name
+    if name == NONE { .None } else { .Some(name) }
+}
+
+/// The class it extends. Following parents always ends: a heap dump where it does not is refused.
+pub fn ClassTable.parent(classes: ClassTable, class: u32) -> Option<u32> {
+    let parent = classes.entries[class.to_u64()].parent
+    if parent == NONE { .None } else { .Some(parent) }
+}
+
+/// Bytes in an instance as the runtime counts them.
+pub fn ClassTable.instance_size(classes: ClassTable, class: u32) -> u32 {
+    classes.entries[class.to_u64()].instance_size
+}
+
+/// The fields the class adds to those of its parent. An instance holds the values of its own
+/// class first, then those of the parent, and so on.
+pub fn ClassTable.fields(classes: ClassTable, class: u32) -> [InstanceField] {
+    let entry = classes.entries[class.to_u64()]
+    let first = entry.first_field.to_u64()
+    classes.fields[first..first + entry.field_count.to_u64()]
+}
+
+pub fn ClassTable.statics(classes: ClassTable, class: u32) -> [StaticField] {
+    let entry = classes.entries[class.to_u64()]
+    let first = entry.first_static.to_u64()
+    classes.statics[first..first + entry.static_count.to_u64()]
+}
+
+/// Collects the classes in the order of the file. Until `finish`, names and parents are ids.
+pub struct ClassTableBuilder {
+    priv id_size: u64
+    priv ids: IdColumn
+    priv parent_ids: IdColumn
+    priv entries: Vec<ClassEntry>
+    priv statics: Vec<StaticField>
+    priv static_name_ids: IdColumn
+    priv fields: Vec<InstanceField>
+    priv field_name_ids: IdColumn
+    priv named_ids: IdColumn
+    priv name_ids: IdColumn
+}
+
+pub fn ClassTableBuilder.new(id_size: u64) -> ClassTableBuilder {
+    ClassTableBuilder {
+        id_size
+        ids: IdColumn.with_capacity(id_size, 0)
+        parent_ids: IdColumn.with_capacity(id_size, 0)
+        entries: []
+        statics: []
+        static_name_ids: IdColumn.with_capacity(id_size, 0)
+        fields: []
+        field_name_ids: IdColumn.with_capacity(id_size, 0)
+        named_ids: IdColumn.with_capacity(id_size, 0)
+        name_ids: IdColumn.with_capacity(id_size, 0)
+    }
+}
+
+pub fn ClassTableBuilder.push_name(mut builder: ClassTableBuilder, class_id: u64, text_id: u64) {
+    builder.named_ids.push(class_id)
+    builder.name_ids.push(text_id)
+}
+
+/// Reads the class whose record starts at `at` and whose static fields start at `statics_at`.
+pub fn ClassTableBuilder.push(mut builder: ClassTableBuilder, mut file: HeapFile, id: u64, at: u64, statics_at: u64) needs { std.sys.Fs } fails { DumpError } {
+    let ids = builder.id_size
+    builder.ids.push(id)
+    builder.parent_ids.push(file.read_id(at + ids + 4, ids)?)
+    let instance_size = file.read_u32(at + 7 * ids + 4)?
+    let static_count = file.read_u16(statics_at)?.to_u32()
+    let first_static = builder.statics.len().to_u32()
+    let next = statics_at + 2
+    for _ in 0..static_count {
+        let value_type = read_type(mut file, next + ids)?
+        let value_at = next + ids + 1
+        let bits = match value_type.size(ids) {
+            1 => file.read_u8(value_at)?.to_u64()
+            2 => file.read_u16(value_at)?.to_u64()
+            4 => file.read_u32(value_at)?.to_u64()
+            _ => file.read_u64(value_at)?
+        }
+        builder.static_name_ids.push(file.read_id(next, ids)?)
+        builder.statics.push(StaticField { bits, name: NONE, value_type })
+        next = value_at + value_type.size(ids)
+    }
+    let field_count = file.read_u16(next)?.to_u32()
+    let first_field = builder.fields.len().to_u32()
+    next += 2
+    for _ in 0..field_count {
+        builder.field_name_ids.push(file.read_id(next, ids)?)
+        builder.fields.push(InstanceField { name: NONE, value_type: read_type(mut file, next + ids)? })
+        next += ids + 1
+    }
+    builder.entries.push(ClassEntry { name: NONE, parent: NONE, instance_size, first_static, static_count, first_field, field_count })
+}
+
+pub fn ClassTableBuilder.finish(move builder: ClassTableBuilder, texts: TextTable) -> ClassTable fails { DumpError } {
+    let ClassTableBuilder { ids, parent_ids, entries, statics, static_name_ids, fields, field_name_ids, named_ids, name_ids, .. } = move builder
+    for i in 0..statics.len() {
+        statics[i].name = texts.find(static_name_ids.at(i)) ?? NONE
+    }
+    for i in 0..fields.len() {
+        fields[i].name = texts.find(field_name_ids.at(i)) ?? NONE
+    }
+
+    // When a class is named again, the last name counts.
+    let name_places = named_ids.last_places(named_ids.sorted_places())
+    let named = SortedIds.from_places(named_ids, name_places)
+    let places = ids.sorted_places()
+    let sorted = SortedIds.from_places(ids, places)
+    let sorted_entries = Vec.with_capacity<ClassEntry>(places.len())
+    for place in places {
+        let i = place.to_u64()
+        let name = match named.find(ids.at(i)) {
+            .Some(found) => texts.find(name_ids.at(name_places[found.to_u64()].to_u64())) ?? NONE
+            .None => NONE
+        }
+        sorted_entries.push(ClassEntry { name, parent: sorted.find(parent_ids.at(i)) ?? NONE, ..entries[i] })
+    }
+    let classes = ClassTable {
+        ids: move sorted
+        entries: move sorted_entries
+        statics: move statics
+        fields: move fields
+    }
+    classes.refuse_loops()?
+    classes
+}
+
+/// Fails when following the parents of a class leads back to it.
+priv fn ClassTable.refuse_loops(classes: ClassTable) fails { DumpError } {
+    let count = classes.len()
+    // For each class, the class whose walk came by first, plus 1.
+    let seen_by = Vec.filled(count, 0u32)
+    for start in 0..count {
+        let mark = start.to_u32() + 1
+        let class = start.to_u32()
+        while class != NONE && seen_by[class.to_u64()] == 0 {
+            seen_by[class.to_u64()] = mark
+            class = classes.entries[class.to_u64()].parent
+        }
+        if class != NONE && seen_by[class.to_u64()] == mark {
+            fail .ClassLoop(classes.id(class))
+        }
+    }
+}

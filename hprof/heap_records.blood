@@ -1,0 +1,181 @@
+namespace hprof
+
+/// One record of a heap dump that the index is built from. Every position it holds, and every
+/// byte up to the end of the record, is inside the file.
+@derive(Copy)
+pub enum HeapRecord {
+    Text { id: u64, at: u64, len: u64 }
+    ClassName { class_id: u64, text_id: u64 }
+    Root { kind: RootKind, id: u64, thread: u32 }
+    Class { id: u64, at: u64, statics_at: u64 }
+    Instance { id: u64, at: u64, class_id: u64 }
+    ObjectArray { id: u64, at: u64, class_id: u64 }
+    PrimitiveArray { id: u64, at: u64, element: ValueType }
+}
+
+/// Walks over the records of a heap dump from front to back.
+@derive(Copy)
+pub struct HeapRecords {
+    priv at: u64
+    priv id_size: u64
+    /// Where the open heap segment ends. Outside a segment it is not after `at`.
+    priv segment_end: u64
+}
+
+pub fn HeapRecords.new(header: DumpHeader) -> HeapRecords {
+    HeapRecords { at: header.records_at, id_size: header.id_size, segment_end: 0 }
+}
+
+/// The next record, or `None` at the end of the file. Records that no answer depends on are
+/// checked and skipped.
+pub fn HeapRecords.next(mut records: HeapRecords, mut file: HeapFile) -> Option<HeapRecord> needs { std.sys.Fs } fails { DumpError } {
+    while true {
+        if records.at < records.segment_end {
+            let found = records.next_in_segment(mut file)?
+            if found.is_some() {
+                return found
+            }
+        } else if records.at == file.len {
+            return .None
+        } else {
+            let found = records.next_top_level(mut file)?
+            if found.is_some() {
+                return found
+            }
+        }
+    }
+    .None
+}
+
+/// Moves to `end`, the end of the record at `start`.
+priv fn HeapRecords.finish(mut records: HeapRecords, file: HeapFile, start: u64, end: u64) fails { DumpError } {
+    if end > file.len {
+        fail .CutShort(start)
+    }
+    records.at = end
+}
+
+priv fn HeapRecords.next_top_level(mut records: HeapRecords, mut file: HeapFile) -> Option<HeapRecord> needs { std.sys.Fs } fails { DumpError } {
+    let start = records.at
+    let ids = records.id_size
+    let tag = file.read_u8(start)?
+    let len = file.read_u32(start + 5)?.to_u64()
+    let body = start + 9
+    let end = body + len
+    if end > file.len {
+        fail .CutShort(start)
+    }
+    match tag {
+        0x01 => {
+            if len < ids {
+                fail .BadLength(start)
+            }
+            let id = file.read_id(body, ids)?
+            records.at = end
+            .Some(.Text { id, at: body + ids, len: len - ids })
+        }
+        0x02 => {
+            if len != 8 + 2 * ids {
+                fail .BadLength(start)
+            }
+            let class_id = file.read_id(body + 4, ids)?
+            let text_id = file.read_id(body + 8 + ids, ids)?
+            records.at = end
+            .Some(.ClassName { class_id, text_id })
+        }
+        0x0c | 0x1c => {
+            records.at = body
+            records.segment_end = end
+            .None
+        }
+        _ => {
+            records.at = end
+            .None
+        }
+    }
+}
+
+priv fn HeapRecords.next_in_segment(mut records: HeapRecords, mut file: HeapFile) -> Option<HeapRecord> needs { std.sys.Fs } fails { DumpError } {
+    let start = records.at
+    let ids = records.id_size
+    let tag = file.read_u8(start)?
+    let at = start + 1
+    match tag {
+        0x20 => {
+            let id = file.read_id(at, ids)?
+            let statics_at = skip_constants(mut file, at + 7 * ids + 8, ids)?
+            let end = skip_fields(mut file, skip_statics(mut file, statics_at, ids)?, ids)?
+            records.finish(file, start, end)?
+            .Some(.Class { id, at, statics_at })
+        }
+        0x21 => {
+            let id = file.read_id(at, ids)?
+            let class_id = file.read_id(at + ids + 4, ids)?
+            let len = file.read_u32(at + 2 * ids + 4)?.to_u64()
+            records.finish(file, start, at + 2 * ids + 8 + len)?
+            .Some(.Instance { id, at, class_id })
+        }
+        0x22 => {
+            let id = file.read_id(at, ids)?
+            let count = file.read_u32(at + ids + 4)?.to_u64()
+            let class_id = file.read_id(at + ids + 8, ids)?
+            records.finish(file, start, at + 2 * ids + 8 + count * ids)?
+            .Some(.ObjectArray { id, at, class_id })
+        }
+        0x23 => {
+            let id = file.read_id(at, ids)?
+            let count = file.read_u32(at + ids + 4)?.to_u64()
+            let element = read_type(mut file, at + ids + 8)?
+            if element is .Reference {
+                fail .UnknownType { code: element.code(), at: at + ids + 8 }
+            }
+            records.finish(file, start, at + ids + 9 + count * element.size(ids))?
+            .Some(.PrimitiveArray { id, at, element })
+        }
+        0xfe => {
+            records.finish(file, start, at + 4 + ids)?
+            .None
+        }
+        _ => {
+            let .Some(kind) = RootKind.from_tag(tag) else { fail .UnknownTag { tag, at: start } }
+            let id = file.read_id(at, ids)?
+            let thread = if kind.has_thread() { file.read_u32(at + ids)? } else { 0 }
+            records.finish(file, start, at + kind.record_size(ids))?
+            .Some(.Root { kind, id, thread })
+        }
+    }
+}
+
+pub fn read_type(mut file: HeapFile, at: u64) -> ValueType needs { std.sys.Fs } fails { DumpError } {
+    let code = file.read_u8(at)?
+    let .Some(found) = ValueType.from_code(code) else { fail .UnknownType { code, at } }
+    found
+}
+
+/// Skips the constant pool of a class, which starts at `at`. Like Shark, it takes the types that
+/// have no meaning as empty.
+priv fn skip_constants(mut file: HeapFile, at: u64, id_size: u64) -> u64 needs { std.sys.Fs } fails { DumpError } {
+    let next = at + 2
+    for _ in 0..file.read_u16(at)? {
+        let code = file.read_u8(next + 2)?
+        let size = match ValueType.from_code(code) {
+            .Some(t) => t.size(id_size)
+            .None if code < 4 => 0
+            .None => fail .UnknownType { code, at: next + 2 }
+        }
+        next += 3 + size
+    }
+    next
+}
+
+priv fn skip_statics(mut file: HeapFile, at: u64, id_size: u64) -> u64 needs { std.sys.Fs } fails { DumpError } {
+    let next = at + 2
+    for _ in 0..file.read_u16(at)? {
+        next += id_size + 1 + read_type(mut file, next + id_size)?.size(id_size)
+    }
+    next
+}
+
+priv fn skip_fields(mut file: HeapFile, at: u64, id_size: u64) -> u64 needs { std.sys.Fs } fails { DumpError } {
+    at + 2 + file.read_u16(at)?.to_u64() * (id_size + 1)
+}

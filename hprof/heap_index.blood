@@ -1,0 +1,73 @@
+namespace hprof
+
+/// An object that is alive for a reason outside the heap.
+@derive(Copy, Eq)
+pub struct GcRoot {
+    pub id: u64
+    /// The index of the object, or `NONE` when the heap dump does not hold it.
+    pub object: u32
+    /// The number of the thread for the kinds that have one, else 0.
+    pub thread: u32
+    pub kind: RootKind
+}
+
+/// What the rest of the program asks about a heap dump. Objects, classes and texts have small
+/// numbers in place of their ids, and everything else stays in the file.
+pub struct HeapIndex {
+    pub header: DumpHeader
+    pub objects: ObjectTable
+    pub classes: ClassTable
+    pub texts: TextTable
+    /// The roots that Shark follows: first the system classes by id, each of them once, then the
+    /// others in the order of the file.
+    pub roots: Vec<GcRoot>
+}
+
+/// Reads the whole file once.
+pub fn HeapIndex.read(mut file: HeapFile) -> HeapIndex needs { std.sys.Fs } fails { DumpError } {
+    let header = DumpHeader.read(mut file)?
+    let objects = ObjectTableBuilder.new(header.id_size, file.len)
+    let classes = ClassTableBuilder.new(header.id_size)
+    let texts = TextTableBuilder.new(header.id_size)
+    // Some dumps repeat a system class thousands of times, so these are kept apart and small.
+    let system_class_ids = IdColumn.with_capacity(header.id_size, 0)
+    let other_roots: Vec<GcRoot> = []
+
+    let records = HeapRecords.new(header)
+    while records.next(mut file)? is .Some(record) {
+        match record {
+            .Text { id, at, len } => texts.push(id, at, len)
+            .ClassName { class_id, text_id } => classes.push_name(class_id, text_id)
+            .Class { id, at, statics_at } => {
+                objects.push(.Class, id, at, id)
+                classes.push(mut file, id, at, statics_at)?
+            }
+            .Instance { id, at, class_id } => objects.push(.Instance, id, at, class_id)
+            .ObjectArray { id, at, class_id } => objects.push(.ObjectArray, id, at, class_id)
+            .PrimitiveArray { id, at, element } => objects.push(.PrimitiveArray, id, at, element.code().to_u64())
+            .Root { kind, id, thread } => {
+                if id != 0 && kind.is_followed() {
+                    if kind == .StickyClass {
+                        system_class_ids.push(id)
+                    } else {
+                        other_roots.push(GcRoot { id, object: NONE, thread, kind })
+                    }
+                }
+            }
+        }
+    }
+
+    let text_table = (move texts).finish()
+    let class_table = (move classes).finish(text_table)?
+    let object_table = (move objects).finish(class_table)
+    let places = system_class_ids.last_places(system_class_ids.sorted_places())
+    let roots = Vec.with_capacity<GcRoot>(places.len() + other_roots.len())
+    for place in places {
+        let id = system_class_ids.at(place.to_u64())
+        roots.push(GcRoot { id, object: object_table.find(id) ?? NONE, thread: 0, kind: .StickyClass })
+    }
+    for root in other_roots {
+        roots.push(GcRoot { object: object_table.find(root.id) ?? NONE, ..root })
+    }
+    HeapIndex { header, objects: move object_table, classes: move class_table, texts: move text_table, roots: move roots }
+}
