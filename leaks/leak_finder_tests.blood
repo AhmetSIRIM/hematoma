@@ -43,6 +43,16 @@ fn saved_leaking_ids() -> Vec<u64> needs { std.sys.Fs } fails { heap.HeapError }
     [dump.id(object) for object in objects]
 }
 
+/// Adds references of LeakCanary that wait for these objects.
+fn watch(mut sample: heap.SampleHeap, objects: [u64]) {
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class(LEGACY_CLASS, "java.lang.ref.Reference", [("key", REFERENCE), ("name", REFERENCE)])
+    let key = sample.string("key")
+    for object in objects {
+        let _ = sample.instance(LEGACY_CLASS, [("referent", object), ("key", key)])
+    }
+}
+
 /// Why the dump cannot be searched, or an empty text when it can.
 fn failure(sample: heap.SampleHeap) -> str fails { std.sys.IoError } {
     provide { std.sys.MemFs } {
@@ -75,6 +85,9 @@ test "destroyed activities and contexts that lead to them are leaking" {
         let around_impl = sample.instance(DECOR_CONTEXT, [("mBase", base), ("mPhoneWindow", window)])
         let wrapped = sample.instance("android.view.Window", [("mContext", outer)])
         let through_wrapped = sample.instance(DECOR_CONTEXT, [("mBase", base), ("mPhoneWindow", wrapped)])
+        // The window decides against its base, a wrapper.
+        let plain_window = sample.instance("android.view.Window", [("mContext", base)])
+        let _ = sample.instance(DECOR_CONTEXT, [("mBase", inner), ("mPhoneWindow", plain_window)])
         // The base is an application, so the wrapper in the window is not followed.
         let _ = sample.instance(DECOR_CONTEXT, [("mBase", app), ("mPhoneWindow", wrapped)])
         // The same with a service. It is alive, so that it does not count itself.
@@ -87,6 +100,7 @@ test "destroyed activities and contexts that lead to them are leaking" {
     }
 }
 
+@timeout(ms: 40_000)
 test "wrappers in a loop or in a long chain come to an end" {
     let sample = android_sample(4)
     let loop_start = sample.next_id()
@@ -95,7 +109,7 @@ test "wrappers in a loop or in a long chain come to an end" {
     let _ = sample.instance(WRAPPER, [("mBase", loop_end)])
     let context = sample.instance("p.Main", [("mDestroyed", 1)])
     let expected: Vec<u64> = [context]
-    for _ in 0..3000 {
+    for _ in 0..30_000u64 {
         context = sample.instance(WRAPPER, [("mBase", context)])
         expected.push(context)
     }
@@ -318,14 +332,9 @@ test "objects that LeakCanary waits for are leaking" {
 
 test "a watched object is leaking without a look at the rules" {
     let sample = android_sample(4)
-    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
-    let _ = sample.class(LEGACY_CLASS, "java.lang.ref.Reference", [("key", REFERENCE), ("name", REFERENCE)])
-    let key = sample.string("key")
     // The rule for this class would fail, because the outer context is null.
     let watched = [sample.instance("android.app.ContextImpl", []) for _ in 0..4]
-    for i in [2u64, 0, 3, 1] {
-        let _ = sample.instance(LEGACY_CLASS, [("referent", watched[i]), ("key", key)])
-    }
+    watch(mut sample, [watched[2], watched[0], watched[3], watched[1]])
     provide { std.sys.MemFs } {
         assert leaking_ids(sample)? == watched
     }
@@ -377,4 +386,70 @@ test "a gap above a class matters only when no rule finds the object before" {
     sample.dump.instance(0x20, 0x5555, b"")
     sample.dump.close_segment()
     assert failure(sample)? == "the class of object 20 is not in the heap dump"
+}
+
+/// A dump with a class that has a gap, which is the base of a context.
+fn sample_with_gap(has_name: bool, parent: str) -> heap.SampleHeap {
+    let sample = android_sample(4)
+    let class_id: u64 = 0x700_000
+    if has_name {
+        sample.dump.text(700, "p.Gap")
+        sample.dump.class_name(class_id, 700)
+    }
+    let parent_id = if parent.is_empty() { 0x5555 } else { sample.class_id(parent) }
+    sample.dump.open_segment(0x1c)
+    sample.dump.plain_class(class_id, parent_id)
+    sample.dump.instance(0x700_010, class_id, [])
+    sample.dump.close_segment()
+    let _ = sample.instance(WRAPPER, [("mBase", 0x700_010)])
+    // No rule is tried for a watched object, so the context meets the gap first.
+    watch(mut sample, [0x700_010])
+    sample
+}
+
+test "a context whose class has a gap stops the search" {
+    assert failure(sample_with_gap(false, OBJECT))? == "class 700000 or one of its fields has no name"
+    assert failure(sample_with_gap(true, ""))? == "the parent of class 700000 is not in the heap dump"
+    assert failure(sample_with_gap(true, OBJECT))?.is_empty()
+}
+
+test "a class without a name stops the search although its parent has a rule" {
+    let sample = heap.SampleHeap.new(4)
+    let fragment = sample.class("android.app.Fragment", OBJECT, [("mFragmentManager", REFERENCE)])
+    sample.dump.open_segment(0x1c)
+    sample.dump.plain_class(0x700_000, fragment)
+    sample.dump.instance(0x700_010, 0x700_000, [0, 0, 0, 0])
+    sample.dump.close_segment()
+    assert failure(sample)? == "class 700000 or one of its fields has no name"
+}
+
+test "a reference that is empty does not make the object with the id 0 leaking" {
+    let sample = heap.SampleHeap.new(4)
+    let watched = sample.instance(OBJECT, [])
+    sample.instance_with_id(0, OBJECT, [])
+    watch(mut sample, [0, watched])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == [watched]
+    }
+}
+
+test "an instance without a class is no reference of LeakCanary" {
+    let sample = heap.SampleHeap.new(4)
+    sample.dump.open_segment(0x1c)
+    sample.dump.instance(0x700_010, 0x5555, [])
+    sample.dump.close_segment()
+    // Watched, because the rules cannot judge an instance without a class.
+    watch(mut sample, [0x700_010])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == [0x700_010]
+    }
+}
+
+test "a referent that is no reference stops the search" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", INT)])
+    let _ = sample.class(LEGACY_CLASS, "java.lang.ref.Reference", [("key", REFERENCE)])
+    let key = sample.string("key")
+    let reference = sample.instance(LEGACY_CLASS, [("referent", 5), ("key", key)])
+    assert failure(sample)? == "field java.lang.ref.Reference.referent of object ${heap.hex(reference)} is not a reference"
 }

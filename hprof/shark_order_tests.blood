@@ -67,11 +67,12 @@ test "ids are listed in the order of Shark's hash table" {
     }
 }
 
+@timeout(ms: 40_000)
 test "ids that all want the same slot are listed in little time" {
     let column = IdColumn.with_capacity(8, 0)
-    // The table grows to 2^17 slots, and the inverse of the hash gives ids for its first ones.
-    for i in 0..60_000u64 {
+    // The table grows to 2^18 slots, and the inverse of the hash gives ids for its first ones.
+    for i in 0..180_000u64 {
         column.push(((i << 32) | i).wrapping_mul(0xf1de_83e1_9937_733d))
     }
-    assert places_in_shark_order(column, 0).len() == 60_000
+    assert places_in_shark_order(column, 0).len() == 180_000
 }
