@@ -1,0 +1,101 @@
+namespace hprof
+
+/// The places of the ids in the order in which Shark walks over them. Shark keeps them in a hash
+/// table, and picks between classes with the same name by the order of its slots. A repeated id
+/// counts once, at its first place. `expected` is the number of ids that Shark makes room for.
+pub fn places_in_shark_order(ids: IdColumn, expected: u64) -> Vec<u32> {
+    let count = ids.len()
+    let is_repeated = Vec.filled(count, false)
+    let sorted = ids.sorted_places()
+    for i in 1..count {
+        if ids.at(sorted[i].to_u64()) == ids.at(sorted[i - 1].to_u64()) {
+            is_repeated[sorted[i].to_u64()] = true
+        }
+    }
+
+    let slots = SlotTable.new(start_size(expected))
+    // Shark has a place of its own for the id 0, after all slots.
+    let zero: Option<u32> = .None
+    for i in 0..count {
+        if is_repeated[i] {
+            continue
+        }
+        if ids.at(i) == 0 {
+            zero = .Some(i.to_u32())
+            continue
+        }
+        let is_full = slots.used == slots.limit()
+        slots.put(i.to_u32(), slot_hash(ids, i))
+        if is_full {
+            slots = slots.doubled(ids)
+        }
+    }
+    let places = [place for place in slots.places if place != NONE]
+    if zero is .Some(place) {
+        places.push(place)
+    }
+    places
+}
+
+/// A hash table that puts a place in the next free slot when its own is taken.
+priv struct SlotTable {
+    places: Vec<u32>
+    /// For a taken slot, a later one that may be free. This finds the free slot in few steps even
+    /// when all ids want the same one.
+    later: Vec<u32>
+    used: u64
+}
+
+priv fn SlotTable.new(size: u64) -> SlotTable {
+    SlotTable { places: Vec.filled(size, NONE), later: [i.to_u32() for i in 0..size], used: 0 }
+}
+
+/// How many slots may be taken before the table grows.
+priv fn SlotTable.limit(slots: SlotTable) -> u64 {
+    slots.places.len() / 4 * 3
+}
+
+priv fn SlotTable.put(mut slots: SlotTable, place: u32, hash: u64) {
+    let mask = slots.places.len() - 1
+    let slot = hash & mask
+    while slots.places[slot] != NONE {
+        let next = slots.later[slot].to_u64()
+        // Shortens the way for the next search.
+        slots.later[slot] = slots.later[next]
+        slot = next
+    }
+    slots.places[slot] = place
+    slots.later[slot] = ((slot + 1) & mask).to_u32()
+    slots.used += 1
+}
+
+/// Shark fills the larger table from the last slot to the first.
+priv fn SlotTable.doubled(slots: SlotTable, ids: IdColumn) -> SlotTable {
+    let size = slots.places.len()
+    let larger = SlotTable.new(size * 2)
+    for i in 0..size {
+        let place = slots.places[size - 1 - i]
+        if place != NONE {
+            larger.put(place, slot_hash(ids, place.to_u64()))
+        }
+    }
+    larger
+}
+
+/// The smallest power of two that leaves a quarter of the slots free, and at least 4.
+priv fn start_size(expected: u64) -> u64 {
+    let wanted = std.num.max((expected * 4 + 2) / 3, expected + 1)
+    let size: u64 = 4
+    while size < wanted {
+        size *= 2
+    }
+    size
+}
+
+priv fn slot_hash(ids: IdColumn, i: u64) -> u64 {
+    let id = ids.at(i)
+    // Shark widens an id of 4 bytes as a signed number.
+    let wide = if ids.id_size == 4 && id >= 0x8000_0000 { id | 0xffff_ffff_0000_0000 } else { id }
+    let mixed = wide.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    mixed ^ (mixed >> 32)
+}

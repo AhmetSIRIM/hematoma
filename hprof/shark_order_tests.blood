@@ -1,0 +1,78 @@
+namespace hprof
+
+/// Shark's hash table step by step, one probe after the other.
+fn plain_shark_order(ids: Vec<u64>, is_narrow: bool, expected: u64) -> Vec<u64> {
+    let size: u64 = 4
+    while size * 3 < expected * 4 || size == expected {
+        size *= 2
+    }
+    let slots = Vec.filled(size, 0u64)
+    let has_zero = false
+    let used: u64 = 0
+    for id in ids {
+        if id == 0 {
+            has_zero = true
+            continue
+        }
+        let slot = free_slot(slots, id, is_narrow)
+        if slots[slot] == id {
+            continue
+        }
+        slots[slot] = id
+        if used == slots.len() * 3 / 4 {
+            let larger = Vec.filled(slots.len() * 2, 0u64)
+            for i in 0..slots.len() {
+                let moved = slots[slots.len() - 1 - i]
+                if moved != 0 {
+                    larger[free_slot(larger, moved, is_narrow)] = moved
+                }
+            }
+            slots = larger
+        }
+        used += 1
+    }
+    let order = [id for id in slots if id != 0]
+    if has_zero {
+        order.push(0)
+    }
+    order
+}
+
+fn free_slot(slots: Vec<u64>, id: u64, is_narrow: bool) -> u64 {
+    let wide = if is_narrow && id >= 0x8000_0000 { id + 0xffff_ffff_0000_0000 } else { id }
+    let mixed = wide.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    let slot = (mixed ^ (mixed >> 32)) % slots.len()
+    while slots[slot] != 0 && slots[slot] != id {
+        slot = (slot + 1) % slots.len()
+    }
+    slot
+}
+
+test "ids are listed in the order of Shark's hash table" {
+    let rng = std.rand.seeded(31)
+    for round in 0..300u64 {
+        let id_size: u64 = if round % 2 == 0 { 4 } else { 8 }
+        let ids: Vec<u64> = []
+        let column = IdColumn.with_capacity(id_size, 0)
+        // Few different ids give many repeated ones, and sometimes the id 0.
+        let bits = [6u64, 12, 32][round % 3]
+        for _ in 0..rng.below(200) {
+            let id = rng.next() >> (64 - bits)
+            ids.push(id)
+            column.push(id)
+        }
+        let expected = rng.below(120)
+        let order = [column.at(place.to_u64()) for place in places_in_shark_order(column, expected)]
+        assert order == plain_shark_order(ids, id_size == 4, expected)
+    }
+}
+
+@timeout(ms: 40_000)
+test "ids that all want the same slot are listed in little time" {
+    let column = IdColumn.with_capacity(8, 0)
+    // The table grows to 2^18 slots, and the inverse of the hash gives ids for its first ones.
+    for i in 0..180_000u64 {
+        column.push(((i << 32) | i).wrapping_mul(0xf1de_83e1_9937_733d))
+    }
+    assert places_in_shark_order(column, 0).len() == 180_000
+}

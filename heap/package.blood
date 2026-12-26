@@ -1,0 +1,6 @@
+/// Reads the objects of a heap dump: their classes, fields, elements and strings.
+Package {
+    name: "heap"
+    caps: [.Fs]
+    deps: [Dep { name: "hprof", caps: [.Fs] }]
+}

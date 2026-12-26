@@ -1,0 +1,100 @@
+namespace leaks
+
+const CURRENT_CLASS: str = "leakcanary.KeyedWeakReference"
+const LEGACY_CLASS: str = "com.squareup.leakcanary.KeyedWeakReference"
+
+/// A weak reference with which LeakCanary watched an object in the app.
+pub struct KeyedReference {
+    /// The id of the watched object, or 0 when it is gone.
+    pub referent: u64
+    pub key: heap.JavaText
+    /// Why the object was watched. `None` for old versions that do not say it.
+    pub description: Option<heap.JavaText>
+    /// For how long it was watched. `None` when LeakCanary did not write the time of the dump.
+    pub watched_millis: Option<i64>
+    /// Since when it should have been gone, -1 when not yet, or `None` as above.
+    pub retained_millis: Option<i64>
+}
+
+/// Whether LeakCanary expected the object to be gone. Old versions do not tell, which counts as yes.
+pub fn KeyedReference.is_retained(reference: KeyedReference) -> bool {
+    reference.retained_millis != .Some(-1)
+}
+
+/// The time of the dump on the clock that LeakCanary and messages use, if LeakCanary wrote it.
+pub fn dump_uptime_millis(mut heap: heap.Heap) -> Option<i64> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(CURRENT_CLASS)?) else { return .None }
+    let .Some(value) = heap.static_value(class, "heapDumpUptimeMillis")? else { return .None }
+    value.as_long()
+}
+
+/// All references of LeakCanary in the order of their ids.
+pub fn read_keyed_references(mut heap: heap.Heap) -> Vec<KeyedReference> needs { std.sys.Fs } fails { heap.HeapError } {
+    let uptime = dump_uptime_millis(mut heap)?
+    let current = heap.class_named(heap.name(CURRENT_CLASS)?)
+    let legacy = heap.class_named(heap.name(LEGACY_CLASS)?)
+    let references: Vec<KeyedReference> = []
+    if current.is_none() && legacy.is_none() {
+        return references
+    }
+    let current_keys = ReferenceKeys.new(mut heap, CURRENT_CLASS)?
+    let legacy_keys = ReferenceKeys.new(mut heap, LEGACY_CLASS)?
+    for i in 0..heap.index.objects.len() {
+        let object = i.to_u32()
+        if !(heap.index.objects.kind(object) is .Instance) {
+            continue
+        }
+        let class = heap.index.objects.class(object)
+        if class.is_none() {
+            continue
+        }
+        if class == current {
+            references.push(current_keys.read(mut heap, object, uptime)?)
+        } else if class == legacy {
+            references.push(legacy_keys.read(mut heap, object, uptime)?)
+        }
+    }
+    references
+}
+
+@derive(Copy)
+priv struct ReferenceKeys {
+    referent: heap.FieldKey
+    key: heap.FieldKey
+    description: heap.FieldKey
+    /// What `description` was called before LeakCanary 2.
+    name: heap.FieldKey
+    watched: heap.FieldKey
+    retained: heap.FieldKey
+}
+
+priv fn ReferenceKeys.new(mut heap: heap.Heap, class: str) -> ReferenceKeys needs { std.sys.Fs } fails { heap.HeapError } {
+    ReferenceKeys {
+        referent: heap.key("java.lang.ref.Reference", "referent")?
+        key: heap.key(class, "key")?
+        description: heap.key(class, "description")?
+        name: heap.key(class, "name")?
+        watched: heap.key(class, "watchUptimeMillis")?
+        retained: heap.key(class, "retainedUptimeMillis")?
+    }
+}
+
+priv fn ReferenceKeys.read(keys: ReferenceKeys, mut heap: heap.Heap, reference: u32, uptime: Option<i64>) -> KeyedReference needs { std.sys.Fs } fails { heap.HeapError } {
+    let watched_millis: Option<i64> = .None
+    let retained_millis: Option<i64> = .None
+    if uptime is .Some(now) {
+        watched_millis = .Some(now.wrapping_sub(heap.need_long(reference, keys.watched)?))
+        let retained = heap.need_long(reference, keys.retained)?
+        retained_millis = .Some(if retained == -1 { -1 } else { now.wrapping_sub(retained) })
+    }
+    let .Some(key) = heap.text(heap.need(reference, keys.key)?)? else { fail heap.wrong_field(reference, keys.key, "a string") }
+    // A description that is null does not make Shark look at the name.
+    let described = heap.get(reference, keys.description)?
+    let reason = if described.is_some() { described } else { heap.get(reference, keys.name)? }
+    let description = if reason is .Some(value) { heap.text(value)? } else { Option<heap.JavaText>.None }
+    let referent = heap.need(reference, keys.referent)?
+    if !(referent.value_type is .Reference) {
+        fail heap.wrong_field(reference, keys.referent, "a reference")
+    }
+    KeyedReference { referent: referent.bits, key, description, watched_millis, retained_millis }
+}

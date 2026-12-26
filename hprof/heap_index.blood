@@ -21,7 +21,7 @@ pub fn HeapIndex.read(mut file: HeapFile) -> HeapIndex needs { std.sys.Fs } fail
     let records = HeapRecords.new(header)
     while records.next(mut file)? is .Some(record) {
         match record {
-            .Text { id, at, len } => texts.push(id, at, len)
+            .Text { id, at, len } => texts.push(mut file, id, at, len)?
             .ClassName { class_id, text_id } => classes.push_name(class_id, text_id)
             .Class { id, at, statics_at } => {
                 objects.push(.Class, id, at, id)
@@ -35,8 +35,8 @@ pub fn HeapIndex.read(mut file: HeapFile) -> HeapIndex needs { std.sys.Fs } fail
     }
 
     let root_table = (move roots).finish()
-    let text_table = (move texts).finish()
-    let class_table = (move classes).finish(text_table)?
+    let text_table = (move texts).finish(mut file)?
+    let class_table = (move classes).finish(text_table, root_table)?
     let object_table = (move objects).finish(class_table)
     HeapIndex { header, objects: move object_table, classes: move class_table, texts: move text_table, roots: move root_table }
 }

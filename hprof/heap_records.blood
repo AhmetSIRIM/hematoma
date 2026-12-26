@@ -157,6 +157,12 @@ pub fn read_type(mut file: HeapFile, at: u64) -> ValueType needs { std.sys.Fs } 
     found
 }
 
+/// Bytes in the record of a class that starts at `at`, without its tag.
+pub fn class_record_len(mut file: HeapFile, at: u64, id_size: u64) -> u64 needs { std.sys.Fs } fails { DumpError } {
+    let statics_at = skip_constants(mut file, at + 7 * id_size + 8, id_size)?
+    skip_fields(mut file, skip_statics(mut file, statics_at, id_size)?, id_size)? - at
+}
+
 /// Skips the constant pool of a class, which starts at `at`. Like Shark, it takes the types that
 /// have no meaning as empty.
 priv fn skip_constants(mut file: HeapFile, at: u64, id_size: u64) -> u64 needs { std.sys.Fs } fails { DumpError } {

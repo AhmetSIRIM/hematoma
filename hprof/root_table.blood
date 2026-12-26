@@ -38,6 +38,10 @@ pub fn RootTable.count(roots: RootTable, kind: RootKind) -> u64 {
     if kind == .StickyClass { roots.system_class_ids.len() } else { roots.other_kinds.count { other => other == kind } }
 }
 
+pub fn RootTable.has_system_class(roots: RootTable, id: u64) -> bool {
+    roots.system_class_ids.has_sorted(id)
+}
+
 /// Collects the roots in the order of the file.
 pub struct RootTableBuilder {
     priv roots: RootTable

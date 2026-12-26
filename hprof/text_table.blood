@@ -1,19 +1,60 @@
 namespace hprof
 
 /// The names in a heap dump: of classes, fields and more. The text itself stays in the file.
+///
+/// Texts with the same bytes count as one: a lookup always answers with the index of the one that
+/// Shark finds, so two names are equal when their indexes are.
 pub struct TextTable {
     priv ids: SortedIds
     priv positions: Vec<u32>
     priv lengths: Vec<u32>
+    /// The hash of each text in the upper half and its index in the lower, in ascending order.
+    priv by_hash: Vec<u64>
+    /// In ascending order. Empty for a dump where all texts are different.
+    priv copies: Vec<TextCopy>
+}
+
+/// A text with the same bytes as another one.
+@derive(Copy)
+priv struct TextCopy {
+    text: u32
+    /// The index of the one that stands for all of them.
+    original: u32
 }
 
 pub fn TextTable.len(texts: TextTable) -> u64 {
     texts.ids.len()
 }
 
+pub fn TextTable.id(texts: TextTable, text: u32) -> u64 {
+    texts.ids.at(text.to_u64())
+}
+
 /// The index of the text with this id.
 pub fn TextTable.find(texts: TextTable, id: u64) -> Option<u32> {
-    texts.ids.find(id)
+    let .Some(found) = texts.ids.find(id) else { return .None }
+    if texts.copies.is_empty() {
+        return .Some(found)
+    }
+    let place = texts.copies.view_of().partition_point { copy => copy.text < found }
+    if texts.copies.get_view(place) is .Some(copy) && copy.text == found {
+        return .Some(copy.original)
+    }
+    .Some(found)
+}
+
+/// The index of the text with these bytes.
+pub fn TextTable.find_bytes(texts: TextTable, mut file: HeapFile, wanted: [u8]) -> Option<u32> needs { std.sys.Fs } fails { DumpError } {
+    let hash = text_hash(wanted[..std.num.min(wanted.len(), HASHED_LEN)], wanted.len()).to_u64()
+    let place = texts.by_hash.view_of().partition_point { key => (key >> 32) < hash }
+    while place < texts.by_hash.len() && (texts.by_hash[place] >> 32) == hash {
+        let text = (texts.by_hash[place] & 0xffff_ffff).to_u32()
+        if texts.lengths[text.to_u64()].to_u64() == wanted.len() && texts.bytes(mut file, text)? == wanted {
+            return .Some(text)
+        }
+        place += 1
+    }
+    .None
 }
 
 /// The bytes of a text, until the next read.
@@ -21,30 +62,135 @@ pub fn TextTable.bytes(texts: TextTable, mut file: HeapFile, text: u32) -> [u8] 
     file.view(texts.positions[text.to_u64()].to_u64(), texts.lengths[text.to_u64()].to_u64())?
 }
 
+/// Only this many bytes at the start of a text count for its hash.
+const HASHED_LEN: u64 = 1024
+
+priv fn text_hash(start: [u8], len: u64) -> u32 {
+    (std.hash.wyhash(start, len) >> 32).to_u32()
+}
+
 /// Collects the texts in the order of the file.
 pub struct TextTableBuilder {
     priv ids: IdColumn
     priv positions: Vec<u32>
     priv lengths: Vec<u32>
+    priv hashes: Vec<u32>
 }
 
 pub fn TextTableBuilder.new(id_size: u64) -> TextTableBuilder {
-    TextTableBuilder { ids: IdColumn.with_capacity(id_size, 0), positions: [], lengths: [] }
+    TextTableBuilder { ids: IdColumn.with_capacity(id_size, 0), positions: [], lengths: [], hashes: [] }
 }
 
-pub fn TextTableBuilder.push(mut builder: TextTableBuilder, id: u64, at: u64, len: u64) {
+pub fn TextTableBuilder.push(mut builder: TextTableBuilder, mut file: HeapFile, id: u64, at: u64, len: u64) needs { std.sys.Fs } fails { DumpError } {
+    builder.hashes.push(text_hash(file.view(at, std.num.min(len, HASHED_LEN))?, len))
     builder.ids.push(id)
     builder.positions.push(at.to_u32())
     builder.lengths.push(len.to_u32())
 }
 
 /// When an id is used again, the last text counts.
-pub fn TextTableBuilder.finish(move builder: TextTableBuilder) -> TextTable {
-    let TextTableBuilder { ids, positions, lengths } = move builder
+pub fn TextTableBuilder.finish(move builder: TextTableBuilder, mut file: HeapFile) -> TextTable needs { std.sys.Fs } fails { DumpError } {
+    let TextTableBuilder { ids, positions, lengths, hashes } = move builder
     let places = ids.last_places(ids.sorted_places())
-    TextTable {
+    let by_hash = Vec.with_capacity<u64>(places.len())
+    for i in 0..places.len() {
+        by_hash.push((hashes[places[i].to_u64()].to_u64() << 32) | i)
+    }
+    by_hash.sort_u64()
+    let texts = TextTable {
         ids: SortedIds.from_places(ids, places)
         positions: [positions[place.to_u64()] for place in places]
         lengths: [lengths[place.to_u64()] for place in places]
+        by_hash: move by_hash
+        copies: []
     }
+    let copies = texts.find_copies(mut file)?
+    if copies.is_empty() {
+        return texts
+    }
+    texts.settle_copies(copies, ids)
+    texts
+}
+
+/// Finds the texts with the bytes of an earlier one, which is called the original here.
+priv fn TextTable.find_copies(texts: TextTable, mut file: HeapFile) -> Vec<TextCopy> needs { std.sys.Fs } fails { DumpError } {
+    let copies: Vec<TextCopy> = []
+    let start: u64 = 0
+    while start < texts.by_hash.len() {
+        let hash = texts.by_hash[start] >> 32
+        let end = start + 1
+        while end < texts.by_hash.len() && (texts.by_hash[end] >> 32) == hash {
+            end += 1
+        }
+        // Nearly always one text. A damaged dump can hold any number of different texts with the
+        // same hash, so they are not compared with each other but told apart by a digest.
+        if end > start + 1 {
+            let originals: Map<TextDigest, u32> = Map.new()
+            for i in start..end {
+                let text = (texts.by_hash[i] & 0xffff_ffff).to_u32()
+                let digest = texts.digest(mut file, text)?
+                if originals.get_cloned(digest) is .Some(original) {
+                    copies.push(TextCopy { text, original })
+                } else {
+                    originals.insert(digest, text)
+                }
+            }
+        }
+        start = end
+    }
+    copies
+}
+
+/// A long text is read in parts of this many bytes for its digest.
+const DIGESTED_AT_ONCE: u64 = 65_536
+
+/// The SHA-256 of all bytes of a text. No two different texts are known to share one.
+@derive(Copy, Eq, Hash)
+priv struct TextDigest {
+    parts: (u64, u64, u64, u64)
+}
+
+priv fn TextTable.digest(texts: TextTable, mut file: HeapFile, text: u32) -> TextDigest needs { std.sys.Fs } fails { DumpError } {
+    let sha = std.crypto.Sha256.new()
+    let at = texts.positions[text.to_u64()].to_u64()
+    let end = at + texts.lengths[text.to_u64()].to_u64()
+    while at < end {
+        let len = std.num.min(DIGESTED_AT_ONCE, end - at)
+        sha.update(file.view(at, len)?)
+        at += len
+    }
+    let digest = sha.finish()
+    let parts = [std.bytes.load_u64_be(digest, 8 * i) for i in 0..4u64]
+    TextDigest { parts: (parts[0], parts[1], parts[2], parts[3]) }
+}
+
+/// Makes the text that Shark finds stand for its copies.
+priv fn TextTable.settle_copies(mut texts: TextTable, copies: [TextCopy], ids: IdColumn) {
+    // Shark takes the first one in the order of its table, which starts with room for 4.
+    let ranks = Vec.filled(texts.len(), 0u32)
+    let order = places_in_shark_order(ids, 4)
+    for i in 0..order.len() {
+        if texts.ids.find(ids.at(order[i].to_u64())) is .Some(text) {
+            ranks[text.to_u64()] = i.to_u32()
+        }
+    }
+    // For each text, the original of its group. For an original, the text that Shark finds.
+    let originals = [i.to_u32() for i in 0..texts.len()]
+    let found = originals.clone()
+    for copy in copies {
+        let original = copy.original.to_u64()
+        originals[copy.text.to_u64()] = copy.original
+        if ranks[copy.text.to_u64()] < ranks[found[original].to_u64()] {
+            found[original] = copy.text
+        }
+    }
+    texts.copies = [
+        TextCopy { text: i.to_u32(), original: found[originals[i].to_u64()] } for i in 0..texts.len()
+        if found[originals[i].to_u64()] != i.to_u32()
+    ]
+    let is_copy = Vec.filled(texts.len(), false)
+    for copy in texts.copies {
+        is_copy[copy.text.to_u64()] = true
+    }
+    texts.by_hash.retain { key => !is_copy[key & 0xffff_ffff] }
 }

@@ -1,6 +1,6 @@
 namespace hematoma
 
-const USAGE: str = "usage: hematoma summary <file.hprof>"
+const USAGE: str = "usage: hematoma summary|leaking <file.hprof>"
 
 /// Exit codes: 0 when all is well, 1 when a file cannot be read or is damaged, 2 for wrong usage.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -8,14 +8,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    if args.len() != 2 || args[0] != "summary" {
+    if args.len() != 2 || (args[0] != "summary" && args[0] != "leaking") {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
     let path = args[1]
     try {
-        let summary = read_summary(path)?
-        std.sys.Stdio.write_out(summary)?
+        write_answer(args[0], path)?
         0
     } catch {
         std.sys.IoError { kind, .. } => {
@@ -29,8 +28,12 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn read_summary(path: str) -> str needs { std.sys.Fs } fails { hprof.DumpError } {
-    let file = hprof.HeapFile.open(path)?
-    defer hprof.HeapFile.close(move file)
-    summary_of(hprof.HeapIndex.read(mut file)?)
+priv fn write_answer(command: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
+    let dump = heap.Heap.open(path)?
+    defer heap.Heap.close(move dump)
+    if command == "summary" {
+        std.sys.Stdio.write_out(summary_of(dump.index))?
+    } else {
+        write_leaking(mut dump)?
+    }
 }

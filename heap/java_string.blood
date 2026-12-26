@@ -1,0 +1,91 @@
+namespace heap
+
+/// Where the text of a Java string is. Finding it does not read the text, which can be long.
+@derive(Copy, Eq)
+pub struct JavaText {
+    /// An array of chars or of bytes in UTF-8.
+    priv array: Array
+    priv from: u64
+    priv end: u64
+}
+
+@derive(Copy)
+priv struct StringKeys {
+    class_name: Name
+    count: FieldKey
+    offset: FieldKey
+    value: FieldKey
+}
+
+priv fn find_string_keys(mut file: hprof.HeapFile, index: hprof.HeapIndex, mut lookups: ClassLookups) -> StringKeys needs { std.sys.Fs } fails { hprof.DumpError } {
+    StringKeys {
+        class_name: find_name(mut file, index, mut lookups, "java.lang.String")?
+        count: find_key(mut file, index, mut lookups, "java.lang.String", "count")?
+        offset: find_key(mut file, index, mut lookups, "java.lang.String", "offset")?
+        value: find_key(mut file, index, mut lookups, "java.lang.String", "value")?
+    }
+}
+
+/// The text of the string that a reference leads to. Like in Shark, `None` for null, for an object
+/// that is not in the heap dump, and for one that is not a string.
+pub fn Heap.text(mut heap: Heap, value: Value) -> Option<JavaText> needs { std.sys.Fs } fails { HeapError } {
+    let .Some(id) = value.as_id() else { return .None }
+    let .Some(object) = heap.index.objects.find(id) else { return .None }
+    if heap.index.objects.kind(object) is .Instance { heap.text_of(object)? } else { .None }
+}
+
+/// The text of an instance, or `None` when it is not a string.
+pub fn Heap.text_of(mut heap: Heap, instance: u32) -> Option<JavaText> needs { std.sys.Fs } fails { HeapError } {
+    let keys = heap.string_keys
+    if !heap.has_name(heap.class_of(instance)?, keys.class_name)? {
+        return .None
+    }
+    let count = heap.get_int(instance, keys.count)?
+    if count is .Some(chars) && chars == 0 {
+        return .Some(JavaText { array: Array { at: 0, len: 0, element_type: .Byte }, from: 0, end: 0 })
+    }
+    let value = heap.need(instance, keys.value)?
+    let .Some(target) = heap.target(value)? else { fail .WrongString(heap.id(instance)) }
+    let .Some(array) = heap.array(target)? else { fail .WrongString(heap.id(instance)) }
+    if array.element_type is .Byte {
+        // Shark ignores the other fields here.
+        return .Some(JavaText { array, from: 0, end: array.len })
+    }
+    if !(array.element_type is .Char) {
+        fail .WrongString(heap.id(instance))
+    }
+    let offset = heap.get_int(instance, keys.offset)?
+    if count is .Some(chars) && offset is .Some(from) {
+        let end = std.num.min(from.wrapping_add(chars).to_i64(), array.len.to_i64())
+        if from < 0 || end < from.to_i64() {
+            fail .WrongString(heap.id(instance))
+        }
+        return .Some(JavaText { array, from: from.to_i64().to_u64(), end: end.to_u64() })
+    }
+    .Some(JavaText { array, from: 0, end: array.len })
+}
+
+/// Reads a text the way Shark does. It takes each char alone, so the two halves of a pair of
+/// surrogates become two replacement characters, and it takes bytes as UTF-8 in any case.
+pub fn Heap.read_text(mut heap: Heap, text: JavaText) -> str needs { std.sys.Fs } fails { HeapError } {
+    let bytes = heap.element_bytes(text.array, text.from, text.end)?
+    if text.array.element_type is .Byte {
+        return decode_utf8(bytes)
+    }
+    let read = ""
+    for i in 0..bytes.len() / 2 {
+        let char = std.bytes.load_u16_be(bytes, 2 * i).to_u32()
+        read.push_scalar(if char >= 0xd800 && char <= 0xdfff { 0xfffd } else { char })
+    }
+    read
+}
+
+/// The string that a reference leads to. `None` in the same cases as `text`.
+pub fn Heap.string(mut heap: Heap, value: Value) -> Option<str> needs { std.sys.Fs } fails { HeapError } {
+    if heap.text(value)? is .Some(text) { .Some(heap.read_text(text)?) } else { .None }
+}
+
+/// Whether the text is `wanted`, which must be ASCII. Reads no more than its length.
+pub fn Heap.is_text(mut heap: Heap, text: JavaText, wanted: str) -> bool needs { std.sys.Fs } fails { HeapError } {
+    text.end - text.from == wanted.len() && heap.read_text(text)? == wanted
+}

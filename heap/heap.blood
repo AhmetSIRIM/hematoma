@@ -1,0 +1,80 @@
+namespace heap
+
+/// An open heap dump with its index. Objects, classes and names are the numbers of the index.
+///
+/// Reading objects in the order of their numbers is nearly the order of the file, which is fast.
+/// Following a reference is a jump, so it costs more.
+pub linear struct Heap {
+    pub file: hprof.HeapFile
+    pub index: hprof.HeapIndex
+    priv lookups: ClassLookups
+    priv known_places: Vec<KnownPlace>
+    priv string_keys: StringKeys
+}
+
+/// What was looked up by name.
+priv struct ClassLookups {
+    tree: ClassTree
+    /// What each `Name` stands for.
+    names: Vec<NamedClasses>
+    /// What each `FieldKey` stands for.
+    keys: Vec<KeyedField>
+}
+
+pub fn Heap.open(path: str) -> Heap needs { std.sys.Fs } fails { HeapError } {
+    try {
+        let file = hprof.HeapFile.open(path)?
+        errdefer hprof.HeapFile.close(move file)
+        let index = hprof.HeapIndex.read(mut file)?
+        let lookups = ClassLookups { tree: class_tree(index.classes), names: [], keys: [] }
+        let string_keys = find_string_keys(mut file, index, mut lookups)?
+        Heap { file: move file, index: move index, lookups: move lookups, known_places: no_known_places(), string_keys }
+    } catch {
+        why => fail HeapError.Unusable(why)
+    }
+}
+
+pub fn Heap.close(move heap: Heap) needs { std.sys.Fs } {
+    let Heap { file, .. } = move heap
+    hprof.HeapFile.close(move file)
+}
+
+/// The id of an object, as the file holds it.
+pub fn Heap.id(heap: Heap, object: u32) -> u64 {
+    heap.index.objects.id(object)
+}
+
+/// The class of an instance or an object array. For a class object, the class that it stands for.
+@inline
+pub fn Heap.class_of(heap: Heap, object: u32) -> u32 fails { HeapError } {
+    if heap.index.objects.class(object) is .Some(class) { class } else { fail .NoClass(heap.id(object)) }
+}
+
+/// The object that a reference leads to, or `None` for null and for a value of another type.
+pub fn Heap.target(heap: Heap, value: Value) -> Option<u32> fails { HeapError } {
+    let .Some(id) = value.as_id() else { return .None }
+    let .Some(object) = heap.index.objects.find(id) else { fail .NoObject(id) }
+    .Some(object)
+}
+
+/// Like `target`, but also `None` when the object is not an instance.
+pub fn Heap.target_instance(heap: Heap, value: Value) -> Option<u32> fails { HeapError } {
+    let .Some(object) = heap.target(value)? else { return .None }
+    if heap.index.objects.kind(object) is .Instance { .Some(object) } else { .None }
+}
+
+/// Reads the value of this type that starts at `at`.
+@inline
+pub fn Heap.value_at(mut heap: Heap, at: u64, value_type: hprof.ValueType) -> Value needs { std.sys.Fs } fails { HeapError } {
+    try {
+        let bits = match value_type.size(heap.index.header.id_size) {
+            1 => heap.file.read_u8(at)?.to_u64()
+            2 => heap.file.read_u16(at)?.to_u64()
+            4 => heap.file.read_u32(at)?.to_u64()
+            _ => heap.file.read_u64(at)?
+        }
+        Value { bits, value_type }
+    } catch {
+        why => fail HeapError.Unusable(why)
+    }
+}

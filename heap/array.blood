@@ -1,0 +1,51 @@
+namespace heap
+
+/// The elements of an object array or a primitive array in the file.
+@derive(Copy, Eq)
+pub struct Array {
+    /// Where the first element starts.
+    pub at: u64
+    pub len: u64
+    pub element_type: hprof.ValueType
+}
+
+/// The elements of an array, or `None` when the object is not an array.
+pub fn Heap.array(mut heap: Heap, object: u32) -> Option<Array> needs { std.sys.Fs } fails { HeapError } {
+    let id_size = heap.index.header.id_size
+    let len_at = heap.index.objects.position(object) + id_size + 4
+    let len = match heap.index.objects.kind(object) {
+        .Class | .Instance => return .None
+        .ObjectArray | .PrimitiveArray => heap.value_at(len_at, .Int)?.bits
+    }
+    // The type of the elements follows the length, or the id of the class.
+    if heap.index.objects.element_type(object) is .Some(element_type) {
+        return .Some(Array { at: len_at + 5, len, element_type })
+    }
+    .Some(Array { at: len_at + 4 + id_size, len, element_type: .Reference })
+}
+
+/// The object array that a reference leads to, or `None` when it leads to something else.
+pub fn Heap.target_object_array(mut heap: Heap, value: Value) -> Option<Array> needs { std.sys.Fs } fails { HeapError } {
+    let .Some(object) = heap.target(value)? else { return .None }
+    if heap.index.objects.kind(object) is .ObjectArray { heap.array(object)? } else { .None }
+}
+
+/// The element at `i`, which must be below the length.
+@inline
+pub fn Heap.element(mut heap: Heap, array: Array, i: u64) -> Value needs { std.sys.Fs } fails { HeapError } {
+    assert i < array.len
+    heap.value_at(array.at + i * array.element_type.size(heap.index.header.id_size), array.element_type)?
+}
+
+/// The bytes of the elements from `from` up to `end`, until the next read. The range must be inside
+/// the array: one from the heap dump has to be checked first.
+pub fn Heap.element_bytes(mut heap: Heap, array: Array, from: u64, end: u64) -> [u8] needs { std.sys.Fs } fails { HeapError } {
+    assert from <= end && end <= array.len
+    let size = array.element_type.size(heap.index.header.id_size)
+    heap.bytes_at(array.at + from * size, (end - from) * size)?
+}
+
+/// The `len` bytes at `at` in the file, until the next read.
+pub fn Heap.bytes_at(mut heap: Heap, at: u64, len: u64) -> [u8] needs { std.sys.Fs } fails { HeapError } {
+    try { heap.file.view(at, len)? } catch { why => fail HeapError.Unusable(why) }
+}

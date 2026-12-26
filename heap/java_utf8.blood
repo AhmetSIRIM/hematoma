@@ -1,0 +1,55 @@
+namespace heap
+
+/// The bytes as text, with `U+FFFD` where they are not UTF-8. Java puts one for each run of bytes
+/// that starts a character but does not finish it. For Java, half of a pair of surrogates is such a
+/// character too: Android writes emoji in names as two halves of three bytes each.
+pub fn decode_utf8(bytes: [u8]) -> str {
+    if std.bytes.is_valid_utf8(bytes) {
+        return std.text.from_utf8_lossy(bytes)
+    }
+    let text = ""
+    let at: u64 = 0
+    while at < bytes.len() {
+        let form = CharacterForm.of(bytes[at])
+        let scalar = (bytes[at] & form.first_bits).to_u32()
+        let len: u64 = 1
+        while len < form.len && at + len < bytes.len() {
+            let next = bytes[at + len]
+            let is_second = len == 1
+            if next < (if is_second { form.second_from } else { 0x80 }) || next > (if is_second { form.second_to } else { 0xbf }) {
+                break
+            }
+            scalar = (scalar << 6) | (next & 0x3f).to_u32()
+            len += 1
+        }
+        let is_complete = len == form.len && !(scalar >= 0xd800 && scalar <= 0xdfff)
+        text.push_scalar(if is_complete { scalar } else { 0xfffd })
+        at += len
+    }
+    text
+}
+
+/// What the first byte of a character says about the rest of it.
+@derive(Copy)
+priv struct CharacterForm {
+    /// Bytes in the character, or 0 when no character starts with this byte.
+    len: u64
+    /// The bits of the first byte that belong to the character.
+    first_bits: u8
+    /// The second byte lies in this range, which keeps out what fits in fewer bytes or is too large.
+    second_from: u8
+    second_to: u8
+}
+
+priv fn CharacterForm.of(first: u8) -> CharacterForm {
+    match first {
+        _ if first <= 0x7f => CharacterForm { len: 1, first_bits: 0x7f, second_from: 0, second_to: 0 }
+        _ if first >= 0xc2 && first <= 0xdf => CharacterForm { len: 2, first_bits: 0x1f, second_from: 0x80, second_to: 0xbf }
+        0xe0 => CharacterForm { len: 3, first_bits: 0x0f, second_from: 0xa0, second_to: 0xbf }
+        _ if first >= 0xe1 && first <= 0xef => CharacterForm { len: 3, first_bits: 0x0f, second_from: 0x80, second_to: 0xbf }
+        0xf0 => CharacterForm { len: 4, first_bits: 0x07, second_from: 0x90, second_to: 0xbf }
+        _ if first >= 0xf1 && first <= 0xf3 => CharacterForm { len: 4, first_bits: 0x07, second_from: 0x80, second_to: 0xbf }
+        0xf4 => CharacterForm { len: 4, first_bits: 0x07, second_from: 0x80, second_to: 0x8f }
+        _ => CharacterForm { len: 0, first_bits: 0, second_from: 0, second_to: 0 }
+    }
+}

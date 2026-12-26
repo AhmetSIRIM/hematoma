@@ -1,0 +1,351 @@
+namespace heap
+
+test "a field is found by the class that declares it" {
+    for id_size in [4u64, 8] {
+        let sample = SampleHeap.new(id_size)
+        let _ = sample.class("p.Base", "java.lang.Object", [("small", BYTE), ("flag", BOOLEAN), ("size", INT)])
+        let _ = sample.class("p.Derived", "p.Base", [("flag", BOOLEAN), ("next", REFERENCE), ("time", LONG)])
+        let base = sample.instance("p.Base", [("flag", 1), ("size", 0xffff_fffe)])
+        let hidden = sample.instance("p.Derived", [("p.Base.flag", 1)])
+        let derived = sample.instance("p.Derived", [("p.Derived.flag", 1), ("next", base), ("time", 0xffff_ffff_ffff_fffd), ("size", 7)])
+        provide { std.sys.MemFs } {
+            sample.save("a.hprof")?
+            let heap = Heap.open("a.hprof")?
+            defer Heap.close(move heap)
+            let flag = heap.key("p.Base", "flag")?
+            let size = heap.key("p.Base", "size")?
+            let time = heap.key("p.Derived", "time")?
+            let next = heap.key("p.Derived", "next")?
+            assert heap.key("p.Base", "size")? == size
+            let of_base = heap.index.objects.find(base) ?? hprof.NONE
+            let of_derived = heap.index.objects.find(derived) ?? hprof.NONE
+            assert heap.need_bool(of_base, flag)?
+            assert heap.need_int(of_base, size)? == -2
+            assert heap.need_int(of_derived, size)? == 7
+            assert heap.need_long(of_derived, time)? == -3
+            assert heap.need_instance(of_derived, next)? == of_base
+            // The field with the same name in the class below neither hides it nor stands for it.
+            let own_flag = heap.key("p.Derived", "flag")?
+            let of_hidden = heap.index.objects.find(hidden) ?? hprof.NONE
+            assert !heap.need_bool(of_derived, flag)? && heap.need_bool(of_derived, own_flag)?
+            assert heap.need_bool(of_hidden, flag)? && !heap.need_bool(of_hidden, own_flag)?
+            assert heap.is_true(of_base, flag)?
+            assert heap.get(of_base, time)?.is_none()
+            let unknown = heap.key("p.Base", "unknown")?
+            assert heap.get(of_base, unknown)?.is_none()
+
+            let class = heap.class_of(of_derived)?
+            let places = heap.places(class)?
+            assert [heap.field_name(place)? for place in places] == ["flag", "next", "time", "small", "flag", "size"]
+            assert [heap.class_name(place.declaring)? for place in places][3] == "p.Base"
+            assert heap.values_len(class)? == 15 + id_size
+            assert heap.values(of_derived, heap.values_len(class)?)?.len() == 15 + id_size
+            assert heap.value_in(of_derived, places[5])?.as_int() == .Some(7)
+        }
+    }
+}
+
+test "a value is read only as its own type" {
+    let short = Value { bits: 1, value_type: .Short }
+    assert short.as_int().is_none() && short.as_long().is_none() && short.as_bool().is_none() && short.as_id().is_none()
+    assert !Value { bits: 0, value_type: .Int }.is_null()
+    assert Value { bits: 0, value_type: .Reference }.is_null()
+    assert Value { bits: 0x8000_0000, value_type: .Int }.as_int() == .Some(std.i32.MIN)
+}
+
+/// The message of a failure, or an empty text when there is none.
+fn message_of<T>(result: Result<T, HeapError>) -> str {
+    match result {
+        .Ok(_) => ""
+        .Err(why) => "$why"
+    }
+}
+
+test "a field that is not as expected gives a clear error" {
+    let sample = SampleHeap.new(4)
+    let _ = sample.class("p.A", "java.lang.Object", [("next", REFERENCE), ("size", INT)])
+    let null = sample.instance("p.A", [])
+    let array = sample.object_array("java.lang.Object", [])
+    let to_array = sample.instance("p.A", [("next", array)])
+    let dangling = sample.instance("p.A", [("next", 0x999)])
+    let short = sample.next_id()
+    sample.dump.open_segment(0x1c)
+    sample.dump.instance(short, sample.class_id("p.A"), b"\x00\x00\x00\x00\x01")
+    sample.dump.instance(0x77, 0x5555, b"")
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let next = heap.key("p.A", "next")?
+        let size = heap.key("p.A", "size")?
+        let gone = heap.key("p.A", "gone")?
+        let of_null = heap.index.objects.find(null) ?? hprof.NONE
+        let of_array = heap.index.objects.find(to_array) ?? hprof.NONE
+        let of_dangling = heap.index.objects.find(dangling) ?? hprof.NONE
+        let of_short = heap.index.objects.find(short) ?? hprof.NONE
+        let of_unknown = heap.index.objects.find(0x77) ?? hprof.NONE
+        assert message_of(try heap.need_instance(of_null, next)) == "field p.A.next of object ${hex(null)} is not a reference to an instance"
+        assert message_of(try heap.need_instance(of_array, next)).ends_with("is not a reference to an instance")
+        assert message_of(try heap.need_instance(of_dangling, next)) == "object 999 is not in the heap dump, but something refers to it"
+        assert message_of(try heap.need(of_null, gone)) == "object ${hex(null)} has no field p.A.gone"
+        assert message_of(try heap.need_bool(of_null, size)).ends_with("is not a boolean")
+        assert message_of(try heap.need_int(of_null, next)).ends_with("is not an int")
+        assert message_of(try heap.need_long(of_null, size)).ends_with("is not a long")
+        // The first field is still there.
+        assert heap.need(of_short, next)?.is_null()
+        assert message_of(try heap.get(of_short, size)) == "object ${hex(short)} is shorter than its fields"
+        assert message_of(try heap.get(of_short, gone)) == "object ${hex(short)} is shorter than its fields"
+        assert message_of(try heap.get(of_unknown, next)) == "the class of object 77 is not in the heap dump"
+    }
+}
+
+test "a walk over the parents stops at the first match and fails at a gap" {
+    let sample = SampleHeap.new(4)
+    sample.dump.text(200, "p.Child")
+    sample.dump.text(201, "p.Orphan")
+    sample.dump.class_name(0x10, 200)
+    sample.dump.class_name(0x11, 201)
+    sample.dump.open_segment(0x1c)
+    sample.dump.plain_class(0x10, 0x11)
+    sample.dump.plain_class(0x11, 0x5555)
+    sample.dump.plain_class(0x12, 0)
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let orphan = heap.name("p.Orphan")?
+        let object = heap.name("java.lang.Object")?
+        let nobody = heap.name("p.Nobody")?
+        let child = heap.index.classes.find(0x10) ?? hprof.NONE
+        let nameless = heap.index.classes.find(0x12) ?? hprof.NONE
+        assert heap.is_a(child, orphan)?
+        assert !heap.has_name(child, orphan)?
+        assert message_of(try heap.is_a(child, object)) == "the parent of class 11 is not in the heap dump"
+        assert message_of(try heap.is_a(nameless, nobody)) == "class 12 or one of its fields has no name"
+        assert heap.class_named(nobody).is_none()
+        assert heap.class_named(orphan) == heap.index.classes.find(0x11)
+    }
+}
+
+test "arrays give their elements" {
+    for id_size in [4u64, 8] {
+        let sample = SampleHeap.new(id_size)
+        let _ = sample.class("java.lang.Object[]", "java.lang.Object", [])
+        let objects = sample.object_array("java.lang.Object[]", [0, 0x1010, 0x999])
+        let longs = sample.primitive_array(LONG, 2, b"\x00\x00\x00\x00\x00\x00\x00\x01\xff\xff\xff\xff\xff\xff\xff\xfe")
+        provide { std.sys.MemFs } {
+            sample.save("a.hprof")?
+            let heap = Heap.open("a.hprof")?
+            defer Heap.close(move heap)
+            let of_objects = Value { bits: objects, value_type: .Reference }
+            let of_longs = Value { bits: longs, value_type: .Reference }
+            let .Some(array) = heap.target_object_array(of_objects)? else { fail std.NotFound {} }
+            assert array.len == 3
+            assert heap.element(array, 0)?.is_null()
+            let first_class = heap.index.objects.find(0x1010)
+            assert heap.target(heap.element(array, 1)?)? == first_class
+            assert heap.target_instance(heap.element(array, 1)?)?.is_none()
+            assert message_of(try heap.target(heap.element(array, 2)?)).contains("object 999")
+            assert heap.element_bytes(array, 1, 3)?.len() == 2 * id_size
+            assert heap.target_object_array(of_longs)?.is_none()
+            let .Some(object) = heap.target(of_longs)? else { fail std.NotFound {} }
+            let .Some(numbers) = heap.array(object)? else { fail std.NotFound {} }
+            assert numbers.element_type == .Long && numbers.len == 2
+            assert heap.element(numbers, 0)?.as_long() == .Some(1)
+            assert heap.element(numbers, 1)?.as_long() == .Some(-2)
+            assert heap.array(heap.index.objects.find(0x1010) ?? hprof.NONE)?.is_none()
+        }
+    }
+}
+
+test "static fields are read from the class itself" {
+    let sample = SampleHeap.new(8)
+    let _ = sample.class_with_statics("p.Base", "java.lang.Object", [], [("count", INT, 5), ("next", REFERENCE, 0x99)])
+    let _ = sample.class_with_statics("p.Derived", "p.Base", [], [("time", LONG, 0xffff_ffff_ffff_ffff)])
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let base = heap.class_named(heap.name("p.Base")?) ?? hprof.NONE
+        let derived = heap.class_named(heap.name("p.Derived")?) ?? hprof.NONE
+        assert heap.static_value(base, "count")? == .Some(Value { bits: 5, value_type: .Int })
+        assert heap.static_value(base, "next")? == .Some(Value { bits: 0x99, value_type: .Reference })
+        assert heap.static_value(derived, "time")? == .Some(Value { bits: std.u64.MAX, value_type: .Long })
+        assert heap.static_value(derived, "count")?.is_none()
+        // 7 ids and 4 numbers, a constant of 7 bytes, the static fields, and no other fields.
+        let object = heap.index.objects.find(heap.index.classes.id(base)) ?? hprof.NONE
+        assert heap.class_record_len(object)? == 7 * 8 + 8 + 2 + 7 + 2 + (9 + 4) + (9 + 8) + 2
+    }
+}
+
+test "names are printed like in Shark" {
+    assert simple_name("java.util.Map$$Entry") == "Map$$Entry"
+    assert simple_name("Plain") == "Plain"
+    assert [hex(0), hex(0x10), hex(0x12d3_68b8), hex(std.u64.MAX)] == ["0", "10", "12d368b8", "ffffffffffffffff"]
+
+    let sample = SampleHeap.new(4)
+    let _ = sample.class("p.A[]", "java.lang.Object", [])
+    let array = sample.object_array("p.A[]", [])
+    // Android writes names with dots, so nothing in them is turned around.
+    let slashed = sample.class("[Lp/A;", "java.lang.Object", [])
+    sample.dump.open_segment(0x1c)
+    sample.dump.primitive_array(0x8000_0020, BYTE, 0, b"")
+    sample.dump.instance(0x20, 0x1010, b"")
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let texts = [heap.object_text(heap.index.objects.find(id) ?? hprof.NONE)? for id in [0x1010u64, array, 0x8000_0020, 0x20]]
+        assert heap.object_text(heap.index.objects.find(slashed) ?? hprof.NONE)? == "class [Lp/A;"
+        assert texts[0] == "class java.lang.Object"
+        assert texts[1] == "object array @$array of p.A[]"
+        assert texts[2] == "primitive array @-2147483616 of byte[]"
+        assert texts[3] == "instance @32 of java.lang.Object"
+    }
+}
+
+test "the names of a desktop JVM are turned into those of Android" {
+    let dump = hprof.SampleDump.with_format("JAVA PROFILE 1.0.2", 8)
+    let names = ["java/lang/Object", "[[I", "[Lp/A;", "[J", "[", "[X", "p.B", "[L"]
+    for i in 0..names.len() {
+        dump.text(i + 1, names[i])
+        dump.class_name(0x100 + i, i + 1)
+    }
+    dump.open_segment(0x1c)
+    for i in 0..names.len() {
+        dump.plain_class(0x100 + i, 0)
+    }
+    dump.close_segment()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("a.hprof", dump.bytes.view_of().to_vec())?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        assert !heap.index.header.is_android
+        assert [heap.class_name(class)? for class in 0..4u32] == ["java.lang.Object", "int[][]", "p.A[]", "long[]"]
+        assert !message_of(try heap.class_name(4)).is_empty()
+        assert !message_of(try heap.class_name(5)).is_empty()
+        assert !message_of(try heap.class_name(7)).is_empty()
+        let object = heap.name("java.lang.Object")?
+        assert heap.class_named(object) == .Some(0) && heap.name("java.lang.Object")? == object
+        assert heap.has_name(0, object)?
+        // Shark sees that this class has the name, but does not find it by name.
+        let dotted = heap.name("p.B")?
+        assert heap.has_name(6, dotted)? && heap.is_a(6, dotted)?
+        assert heap.is_a(0, object)? && !heap.is_a(0, dotted)?
+        assert heap.class_named(dotted).is_none()
+    }
+}
+
+/// Adds classes that extend each other, without names of their own. The first extends `parent`.
+fn add_chain(mut sample: SampleHeap, first_id: u64, len: u64, parent: u64) {
+    sample.dump.text(800, "p.Link")
+    for i in 0..len {
+        sample.dump.class_name(first_id + i, 800)
+    }
+    sample.dump.open_segment(0x1c)
+    for i in 0..len {
+        sample.dump.plain_class(first_id + i, if i == 0 { parent } else { first_id + i - 1 })
+    }
+    sample.dump.close_segment()
+}
+
+test "many classes at the end of a long chain are looked up in little time" {
+    let sample = SampleHeap.new(4)
+    let base = sample.class("p.Base", "java.lang.Object", [("size", INT)])
+    add_chain(mut sample, 0x100_000, 9_000, base)
+    let last = 0x100_000u64 + 8_999
+    sample.dump.text(801, "p.Leaf")
+    for i in 0..30_000u64 {
+        sample.dump.class_name(0x200_000 + i, 801)
+    }
+    sample.dump.open_segment(0x1c)
+    for i in 0..30_000u64 {
+        // Every other thousand of them has a field of its own in front of the inherited ones.
+        let own_count = (i / 1024) % 2
+        sample.dump.class_start(0x200_000 + i, last, 8)
+        sample.dump.bytes.push_u16_be(0)
+        sample.dump.bytes.push_u16_be(own_count.to_u16())
+        if own_count == 1 {
+            sample.dump.id(801)
+            sample.dump.bytes.push_byte(LONG)
+        }
+    }
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let size = heap.key("p.Base", "size")?
+        let gone = heap.key("p.Base", "gone")?
+        let name = heap.name("p.Base")?
+        let string = heap.name("java.lang.String")?
+        for i in 0..30_000u64 {
+            let class = heap.index.classes.find(0x200_000 + i) ?? hprof.NONE
+            let .Some(place) = heap.place(class, size)? else { fail std.NotFound {} }
+            assert place.offset.to_u64() == 8 * ((i / 1024) % 2)
+            assert heap.place(class, gone)?.is_none()
+            assert heap.is_a(class, name)?
+            assert !heap.is_a(class, string)?
+        }
+    }
+}
+
+test "a value of another type is never true, and a static field needs a name" {
+    let sample = SampleHeap.new(4)
+    let _ = sample.class("p.A", "java.lang.Object", [("size", INT)])
+    let object = sample.instance("p.A", [("size", 1)])
+    sample.dump.open_segment(0x1c)
+    sample.dump.class_start(0x10, 0, 0)
+    sample.dump.bytes.push_u16_be(1)
+    sample.dump.id(0x7777)
+    sample.dump.bytes.push_byte(BYTE)
+    sample.dump.bytes.push_byte(1)
+    sample.dump.bytes.push_u16_be(0)
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let size = heap.key("p.A", "size")?
+        assert !heap.is_true(heap.index.objects.find(object) ?? hprof.NONE, size)?
+        let class = heap.index.classes.find(0x10) ?? hprof.NONE
+        assert message_of(try heap.static_value(class, "size")) == "class 10 or one of its fields has no name"
+    }
+}
+
+test "a class whose fields need more room than the file has is refused" {
+    let sample = SampleHeap.new(4)
+    let last = 0x100_001u64
+    sample.dump.text(800, "p.Big")
+    sample.dump.text(801, "a")
+    sample.dump.text(802, "last")
+    sample.dump.class_name(last - 1, 800)
+    sample.dump.class_name(last, 800)
+    sample.dump.open_segment(0x1c)
+    for id in [last - 1, last] {
+        sample.dump.class_start(id, if id == last { last - 1 } else { 0 }, 8)
+        sample.dump.bytes.push_u16_be(0)
+        sample.dump.bytes.push_u16_be(40_000)
+        // A long takes fewer bytes here than in an instance.
+        for i in 0..40_000u64 {
+            sample.dump.id(if i == 39_999 { 802 } else { 801 })
+            sample.dump.bytes.push_byte(LONG)
+        }
+    }
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let heap = Heap.open("a.hprof")?
+        defer Heap.close(move heap)
+        let class = heap.index.classes.find(last) ?? hprof.NONE
+        let near = heap.key("p.Big", "a")?
+        let gone = heap.key("p.Gone", "a")?
+        let expected = "the fields of class 100001 need more bytes than the file has"
+        assert heap.place(class, near)?.is_some()
+        assert message_of(try heap.place(class, gone)) == expected
+        assert message_of(try heap.places(class)) == expected
+    }
+}

@@ -1,0 +1,50 @@
+namespace hematoma
+
+/// Writes the number of leaking objects, and then the id and the class of each, one per line.
+pub fn write_leaking(mut heap: heap.Heap) needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
+    let objects = leaks.find_leaking_objects(mut heap)?
+    let class = ClassNameInUse { name: .None, text: "" }
+    // An object without a class name ends the command, and that must come before the first line.
+    let checked = Vec.filled(heap.index.texts.len(), false)
+    for object in objects {
+        if name_in_file(heap, object) is .Some(name) {
+            if checked[name.to_u64()] {
+                continue
+            }
+            checked[name.to_u64()] = true
+        }
+        class.switch_to(mut heap, object)?
+    }
+    // Names can be very long, so the answer is not collected in memory.
+    let out = std.io.StdoutWriter.new()
+    out.write_str("Leaking objects: ${objects.len()}\n")?
+    for object in objects {
+        class.switch_to(mut heap, object)?
+        out.write_str("${heap.hex_id(object)} ")?
+        out.write_str(class.text)?
+        out.write_str("\n")?
+    }
+    std.io.StdoutWriter.finish(move out)?
+}
+
+/// The class name of the last object. Objects of one class often follow each other.
+priv struct ClassNameInUse {
+    /// The index of the name as the file has it.
+    name: Option<u32>
+    text: str
+}
+
+priv fn ClassNameInUse.switch_to(mut class: ClassNameInUse, mut heap: heap.Heap, object: u32) needs { std.sys.Fs } fails { heap.HeapError } {
+    let name = name_in_file(heap, object)
+    if name.is_none() || name != class.name {
+        class.text = heap.class_name_of(object)?
+        class.name = name
+    }
+}
+
+/// The index of the name of the class. `None` for a primitive array, whose class has a fixed name,
+/// and when the heap dump does not have the class or its name.
+priv fn name_in_file(heap: heap.Heap, object: u32) -> Option<u32> {
+    let .Some(class) = heap.index.objects.class(object) else { return .None }
+    heap.index.classes.name(class)
+}

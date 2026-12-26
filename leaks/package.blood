@@ -1,0 +1,6 @@
+/// Knows the classes of Android and LeakCanary, and finds the objects that should be gone.
+Package {
+    name: "leaks"
+    caps: [.Fs]
+    deps: [Dep { name: "heap", caps: [.Fs] }, Dep { name: "hprof", caps: [.Fs] }]
+}

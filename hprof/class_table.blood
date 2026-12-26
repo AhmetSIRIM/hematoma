@@ -22,14 +22,23 @@ pub struct StaticField {
 priv struct ClassEntry {
     /// The index of its name, or `NONE`.
     name: u32
-    /// The index of the class it extends, or `NONE`.
+    /// The index of the class it extends, `NONE`, or `MISSING`.
     parent: u32
     instance_size: u32
     first_static: u32
     static_count: u32
     first_field: u32
     field_count: u32
+    /// Bytes that the values of its fields take in an instance.
+    fields_len: u32
 }
+
+/// Stands for a parent that the heap dump names but does not hold.
+const MISSING: u32 = 4_294_967_294
+
+/// The most classes from one up to the last of its parents. Real programs stay far below it, and
+/// a walk over the parents of many classes stays short.
+pub const MAX_CLASS_DEPTH: u32 = 10_000
 
 /// The classes of the heap dump. A class's index is its place among the classes by id.
 pub struct ClassTable {
@@ -37,6 +46,8 @@ pub struct ClassTable {
     priv entries: Vec<ClassEntry>
     priv statics: Vec<StaticField>
     priv fields: Vec<InstanceField>
+    /// For each text, the class that Shark finds by that name, or `NONE`.
+    priv by_name: Vec<u32>
 }
 
 pub fn ClassTable.len(classes: ClassTable) -> u64 {
@@ -55,6 +66,13 @@ priv fn find_class(ids: SortedIds, id: u64) -> Option<u32> {
     if end == first + 1 { .Some(found) } else { .Some(place_shark_finds(ids.len(), first, end).to_u32()) }
 }
 
+/// The class that Shark finds by the name with this index. When several have it, that is the first
+/// system class in Shark's order, or without one the last class.
+pub fn ClassTable.find_named(classes: ClassTable, name: u32) -> Option<u32> {
+    let .Some(class) = classes.by_name.get_cloned(name.to_u64()) else { return .None }
+    if class == NONE { .None } else { .Some(class) }
+}
+
 pub fn ClassTable.id(classes: ClassTable, class: u32) -> u64 {
     classes.ids.at(class.to_u64())
 }
@@ -68,7 +86,12 @@ pub fn ClassTable.name(classes: ClassTable, class: u32) -> Option<u32> {
 /// The class it extends. Following parents always ends: a heap dump where it does not is refused.
 pub fn ClassTable.parent(classes: ClassTable, class: u32) -> Option<u32> {
     let parent = classes.entries[class.to_u64()].parent
-    if parent == NONE { .None } else { .Some(parent) }
+    if parent >= MISSING { .None } else { .Some(parent) }
+}
+
+/// Whether the class extends one that is not in the heap dump.
+pub fn ClassTable.lacks_parent(classes: ClassTable, class: u32) -> bool {
+    classes.entries[class.to_u64()].parent == MISSING
 }
 
 /// Bytes in an instance as the runtime counts them.
@@ -82,6 +105,11 @@ pub fn ClassTable.fields(classes: ClassTable, class: u32) -> [InstanceField] {
     let entry = classes.entries[class.to_u64()]
     let first = entry.first_field.to_u64()
     classes.fields[first..first + entry.field_count.to_u64()]
+}
+
+/// Bytes that the values of the fields of this class take in an instance.
+pub fn ClassTable.fields_len(classes: ClassTable, class: u32) -> u32 {
+    classes.entries[class.to_u64()].fields_len
 }
 
 pub fn ClassTable.statics(classes: ClassTable, class: u32) -> [StaticField] {
@@ -149,15 +177,18 @@ pub fn ClassTableBuilder.push(mut builder: ClassTableBuilder, mut file: HeapFile
     let field_count = file.read_u16(next)?.to_u32()
     let first_field = builder.fields.len().to_u32()
     next += 2
+    let fields_len: u32 = 0
     for _ in 0..field_count {
+        let value_type = read_type(mut file, next + ids)?
         builder.field_name_ids.push(file.read_id(next, ids)?)
-        builder.fields.push(InstanceField { name: NONE, value_type: read_type(mut file, next + ids)? })
+        builder.fields.push(InstanceField { name: NONE, value_type })
+        fields_len += value_type.size(ids).to_u32()
         next += ids + 1
     }
-    builder.entries.push(ClassEntry { name: NONE, parent: NONE, instance_size, first_static, static_count, first_field, field_count })
+    builder.entries.push(ClassEntry { name: NONE, parent: NONE, instance_size, first_static, static_count, first_field, field_count, fields_len })
 }
 
-pub fn ClassTableBuilder.finish(move builder: ClassTableBuilder, texts: TextTable) -> ClassTable fails { DumpError } {
+pub fn ClassTableBuilder.finish(move builder: ClassTableBuilder, texts: TextTable, roots: RootTable) -> ClassTable fails { DumpError } {
     let ClassTableBuilder { ids, parent_ids, entries, statics, static_name_ids, fields, field_name_ids, named_ids, name_ids, .. } = move builder
     for i in 0..statics.len() {
         statics[i].name = texts.find(static_name_ids.at(i)) ?? NONE
@@ -172,41 +203,79 @@ pub fn ClassTableBuilder.finish(move builder: ClassTableBuilder, texts: TextTabl
     let places = ids.sorted_places()
     let sorted = SortedIds.from_places(ids, places)
     let sorted_entries = Vec.with_capacity<ClassEntry>(places.len())
+    let is_found_by_name = Vec.with_capacity<bool>(places.len())
     for place in places {
         let i = place.to_u64()
-        let name = match named.find(ids.at(i)) {
-            .Some(found) => texts.find(name_ids.at(name_places[found.to_u64()].to_u64())) ?? NONE
-            .None => NONE
+        let name = NONE
+        let is_found = false
+        if named.find(ids.at(i)) is .Some(found) {
+            let name_id = name_ids.at(name_places[found.to_u64()].to_u64())
+            name = texts.find(name_id) ?? NONE
+            // Shark finds a class only by the id of the text that it finds.
+            is_found = name != NONE && texts.id(name) == name_id
         }
+        is_found_by_name.push(is_found)
         let parent_id = parent_ids.at(i)
         // An id of 0 stands for nothing, even when a class has it.
-        let parent = if parent_id == 0 { NONE } else { find_class(sorted, parent_id) ?? NONE }
+        let parent = if parent_id == 0 { NONE } else { find_class(sorted, parent_id) ?? MISSING }
         sorted_entries.push(ClassEntry { name, parent, ..entries[i] })
     }
+    let by_name = classes_by_name(sorted, sorted_entries, texts, roots, named_ids, move is_found_by_name)
     let classes = ClassTable {
         ids: move sorted
         entries: move sorted_entries
         statics: move statics
         fields: move fields
+        by_name: move by_name
     }
     classes.refuse_loops()?
     classes
 }
 
-/// Fails when following the parents of a class leads back to it.
+/// The class that Shark finds for each text, or `NONE`. `named_ids` are the ids of the classes in
+/// the order in which the file names them.
+priv fn classes_by_name(ids: SortedIds, entries: [ClassEntry], texts: TextTable, roots: RootTable, named_ids: IdColumn, move is_found_by_name: Vec<bool>) -> Vec<u32> {
+    let by_name = Vec.filled(texts.len(), NONE)
+    for place in places_in_shark_order(named_ids, entries.len()) {
+        let .Some(class) = find_class(ids, named_ids.at(place.to_u64())) else { continue }
+        if !is_found_by_name[class.to_u64()] {
+            continue
+        }
+        let name = entries[class.to_u64()].name.to_u64()
+        let earlier = by_name[name]
+        if earlier == NONE || !roots.has_system_class(ids.at(earlier.to_u64())) {
+            by_name[name] = class
+        }
+    }
+    by_name
+}
+
+/// Stands for the depth of a class that the current walk came by.
+const ON_THE_WAY: u32 = 4_294_967_295
+
+/// Fails when following the parents of a class leads back to it, or takes too many steps.
 priv fn ClassTable.refuse_loops(classes: ClassTable) fails { DumpError } {
     let count = classes.len()
-    // For each class, the class whose walk came by first, plus 1.
-    let seen_by = Vec.filled(count, 0u32)
+    // For each class, how many classes there are from it up to the last parent. 0 when not known.
+    let depths = Vec.filled(count, 0u32)
+    let walked: Vec<u32> = []
     for start in 0..count {
-        let mark = start.to_u32() + 1
         let class = start.to_u32()
-        while class != NONE && seen_by[class.to_u64()] == 0 {
-            seen_by[class.to_u64()] = mark
+        while class < MISSING && depths[class.to_u64()] == 0 {
+            depths[class.to_u64()] = ON_THE_WAY
+            walked.push(class)
             class = classes.entries[class.to_u64()].parent
         }
-        if class != NONE && seen_by[class.to_u64()] == mark {
+        let depth = if class < MISSING { depths[class.to_u64()] } else { 0 }
+        if depth == ON_THE_WAY {
             fail .ClassLoop(classes.id(class))
+        }
+        while (try walked.pop()).ok() is .Some(child) {
+            depth += 1
+            if depth > MAX_CLASS_DEPTH {
+                fail .ClassTooDeep(classes.id(child))
+            }
+            depths[child.to_u64()] = depth
         }
     }
 }

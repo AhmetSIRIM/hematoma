@@ -1,0 +1,60 @@
+namespace heap
+
+/// Why an answer about the objects cannot be given. Shark ends its analysis in the same cases.
+@derive(Eq)
+pub enum HeapError {
+    Unusable { why: hprof.DumpError }
+    /// A reference to an object that the heap dump does not hold.
+    NoObject { id: u64 }
+    /// An object whose class the heap dump does not hold.
+    NoClass { id: u64 }
+    /// A class whose parent the heap dump does not hold.
+    NoParent { id: u64 }
+    /// A class without a name, or with a field without a name.
+    NoName { id: u64 }
+    /// A class whose instances would be longer than the file.
+    FieldsTooLong { id: u64 }
+    NoClassNamed { name: str }
+    NoField { id: u64, field: str }
+    WrongField { id: u64, field: str, expected: str }
+    /// An instance with fewer bytes than its fields need.
+    ShortInstance { id: u64 }
+    WrongString { id: u64 }
+}
+
+impl std.Show for HeapError {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .Unusable(why) => s.push("$why")
+            .NoObject(id) => s.push("object ${hex(id)} is not in the heap dump, but something refers to it")
+            .NoClass(id) => s.push("the class of object ${hex(id)} is not in the heap dump")
+            .NoParent(id) => s.push("the parent of class ${hex(id)} is not in the heap dump")
+            .NoName(id) => s.push("class ${hex(id)} or one of its fields has no name")
+            .FieldsTooLong(id) => s.push("the fields of class ${hex(id)} need more bytes than the file has")
+            .NoClassNamed(name) => s.push("class $name is not in the heap dump")
+            .NoField { id, field } => s.push("object ${hex(id)} has no field $field")
+            .WrongField { id, field, expected } => s.push("field $field of object ${hex(id)} is not $expected")
+            .ShortInstance(id) => s.push("object ${hex(id)} is shorter than its fields")
+            .WrongString(id) => s.push("the string ${hex(id)} has no usable text")
+        }
+    }
+}
+
+/// An id as the file holds it, in lowercase and without zeros in front.
+pub fn hex(id: u64) -> str {
+    let digits = "0123456789abcdef"
+    let text = ""
+    let shift: u64 = 60
+    while shift > 0 && (id >> shift) == 0 {
+        shift -= 4
+    }
+    loop (at: u64 = shift) {
+        let digit = (id >> at) & 15
+        text.push(digits[digit..digit + 1])
+        if at == 0 {
+            break
+        }
+        continue(at - 4)
+    }
+    text
+}

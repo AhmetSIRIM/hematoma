@@ -1,0 +1,170 @@
+namespace heap
+
+struct SampleClass {
+    id: u64
+    name: str
+    parent: str
+    /// Names and codes of types.
+    fields: Vec<(str, u8)>
+}
+
+/// Builds a small heap dump for tests out of classes and objects with names.
+struct SampleHeap {
+    dump: hprof.SampleDump
+    texts: Vec<str>
+    classes: Vec<SampleClass>
+    last_id: u64
+}
+
+const REFERENCE: u8 = 2
+const BOOLEAN: u8 = 4
+const CHAR: u8 = 5
+const BYTE: u8 = 8
+const SHORT: u8 = 9
+const INT: u8 = 10
+const LONG: u8 = 11
+
+/// A dump with `java.lang.Object` and a `java.lang.String` over chars.
+fn SampleHeap.new(id_size: u64) -> SampleHeap {
+    let sample = SampleHeap { dump: hprof.SampleDump.new(id_size), texts: [], classes: [], last_id: 0x1000 }
+    let _ = sample.class("java.lang.Object", "", [])
+    let _ = sample.class("java.lang.String", "java.lang.Object", [("value", REFERENCE), ("count", INT)])
+    sample
+}
+
+fn SampleHeap.next_id(mut sample: SampleHeap) -> u64 {
+    sample.last_id += 0x10
+    sample.last_id
+}
+
+/// The id of a text, which is written when it is new.
+fn SampleHeap.text(mut sample: SampleHeap, text: str) -> u64 {
+    for i in 0..sample.texts.len() {
+        if sample.texts[i] == text {
+            return i + 1
+        }
+    }
+    sample.texts.push(text.clone())
+    sample.dump.text(sample.texts.len(), text)
+    sample.texts.len()
+}
+
+fn SampleHeap.class_id(sample: SampleHeap, name: str) -> u64 {
+    for class in sample.classes {
+        if class.name == name {
+            return class.id
+        }
+    }
+    0
+}
+
+fn SampleHeap.class(mut sample: SampleHeap, name: str, parent: str, fields: Vec<(str, u8)>) -> u64 {
+    sample.class_with_statics(name, parent, fields, [])
+}
+
+/// The static fields are names, codes of types, and values.
+fn SampleHeap.class_with_statics(mut sample: SampleHeap, name: str, parent: str, fields: Vec<(str, u8)>, statics: Vec<(str, u8, u64)>) -> u64 {
+    let id = sample.next_id()
+    let name_id = sample.text(name)
+    let field_names = [sample.text(field.0) for field in fields]
+    let static_names = [sample.text(field.0) for field in statics]
+    let parent_id = sample.class_id(parent)
+    sample.dump.class_name(id, name_id)
+    sample.dump.open_segment(0x1c)
+    sample.dump.root(0x05, id, 0)
+    sample.dump.class_start(id, parent_id, 8)
+    sample.dump.bytes.push_u16_be(statics.len().to_u16())
+    for i in 0..statics.len() {
+        sample.dump.id(static_names[i])
+        sample.dump.bytes.push_byte(statics[i].1)
+        push_value(mut sample.dump, statics[i].1, statics[i].2)
+    }
+    sample.dump.bytes.push_u16_be(fields.len().to_u16())
+    for i in 0..fields.len() {
+        sample.dump.id(field_names[i])
+        sample.dump.bytes.push_byte(fields[i].1)
+    }
+    sample.dump.close_segment()
+    sample.classes.push(SampleClass { id, name: name.clone(), parent: parent.clone(), fields: fields.clone() })
+    id
+}
+
+fn push_value(mut dump: hprof.SampleDump, type_code: u8, value: u64) {
+    match type_code {
+        REFERENCE => dump.id(value)
+        BOOLEAN | BYTE => dump.bytes.push_byte(value.to_u8())
+        CHAR | SHORT => dump.bytes.push_u16_be(value.to_u16())
+        LONG => dump.bytes.push_u64_be(value)
+        _ => dump.bytes.push_u32_be(value.to_u32())
+    }
+}
+
+/// An instance with these values. All other fields are 0. A field name stands for each field that has
+/// it, and a class name with a field name, such as `p.A.size`, for the one that the class declares.
+fn SampleHeap.instance(mut sample: SampleHeap, class: str, values: Vec<(str, u64)>) -> u64 {
+    let id = sample.next_id()
+    sample.instance_with_id(id, class, values)
+    id
+}
+
+fn SampleHeap.instance_with_id(mut sample: SampleHeap, id: u64, class: str, values: Vec<(str, u64)>) {
+    sample.dump.open_segment(0x1c)
+    sample.dump.instance(id, sample.class_id(class), [])
+    let start = sample.dump.bytes.len()
+    let name = class.clone()
+    while !name.is_empty() {
+        let parent = ""
+        for known in sample.classes {
+            if known.name == name && parent.is_empty() {
+                parent = known.parent.clone()
+                for field in known.fields {
+                    let bits: u64 = 0
+                    for value in values {
+                        if value.0 == field.0 || value.0 == "$name.${field.0}" {
+                            bits = value.1
+                        }
+                    }
+                    push_value(mut sample.dump, field.1, bits)
+                }
+            }
+        }
+        name = parent
+    }
+    sample.dump.bytes.put_u32_be(start - 4, (sample.dump.bytes.len() - start).to_u32())
+    sample.dump.close_segment()
+}
+
+fn SampleHeap.object_array(mut sample: SampleHeap, class: str, elements: Vec<u64>) -> u64 {
+    let id = sample.next_id()
+    sample.dump.open_segment(0x1c)
+    sample.dump.object_array(id, sample.class_id(class), elements)
+    sample.dump.close_segment()
+    id
+}
+
+fn SampleHeap.primitive_array(mut sample: SampleHeap, type_code: u8, count: u64, bytes: [u8]) -> u64 {
+    let id = sample.next_id()
+    sample.dump.open_segment(0x1c)
+    sample.dump.primitive_array(id, type_code, count.to_u32(), bytes)
+    sample.dump.close_segment()
+    id
+}
+
+/// An array of chars with an ASCII text.
+fn SampleHeap.chars(mut sample: SampleHeap, text: str) -> u64 {
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        bytes.push_u16_be(text.byte(i).to_u16())
+    }
+    sample.primitive_array(CHAR, text.len(), bytes.view_of())
+}
+
+fn SampleHeap.string(mut sample: SampleHeap, text: str) -> u64 {
+    let chars = sample.chars(text)
+    sample.instance("java.lang.String", [("value", chars), ("count", text.len())])
+}
+
+/// Writes the dump to a file that `Heap.open` can read.
+fn SampleHeap.save(sample: SampleHeap, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, sample.dump.bytes.view_of().to_vec())?
+}
