@@ -89,6 +89,21 @@ test "objects with one id are listed by kind and then in the order of the file" 
     assert sizes == [8, 8, 77]
 }
 
+test "a repeated id as a parent means the class that Shark finds" {
+    let dump = SampleDump.new(4)
+    dump.open_segment(0x1c)
+    for size in [11u32, 22, 33] {
+        dump.class_start(5, 0, size)
+        dump.bytes.push_u32_be(0)
+    }
+    dump.plain_class(9, 5)
+    dump.close_segment()
+    let classes = index_of(dump.bytes)?.classes
+    // Of the 4 classes, a binary search looks at the second one first.
+    let parent = classes.parent(classes.find(9) ?? NONE) ?? NONE
+    assert classes.instance_size(parent) == 22
+}
+
 test "many objects with the same id are read in little time" {
     let dump = SampleDump.new(4)
     dump.open_segment(0x1c)

@@ -39,5 +39,7 @@ A heap dump is untrusted input, so every length in it is checked before it is us
 - Ids of 1 or 2 bytes are refused. No known runtime writes them, and Shark's index does not support them either.
 - A dump where the parents of a class lead back to it is refused. Shark would follow them forever. So is a class
   with thousands of parents, which no real app has.
-- Four kinds of broken records are read differently: heap info in a dump with 8-byte ids, class names in a record
-  of the wrong length, instance fields of an unknown type, and arrays whose size in bytes does not fit in 32 bits.
+- Some broken records are read differently, so one of the two may refuse a dump that the other reads: heap info
+  in a dump with 8-byte ids, class names in a record of the wrong length, instance fields of an unknown type, and
+  instances or arrays of 2 GiB or more.
+- A dump that names a class but holds none is read. Shark fails on it.

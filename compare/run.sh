@@ -25,7 +25,7 @@ readonly cache="${HEMATOMA_CACHE:-${HOME}/.cache/hematoma}"
 readonly classpath="${cache}/shark-cli-3.0-alpha-9/lib/*"
 
 samples=()
-while read -r _ name; do
+while read -r _ name || [[ -n "${name}" ]]; do
   if [[ "${name}" == *.hprof ]]; then
     samples+=("${cache}/dumps/${name}")
   fi
