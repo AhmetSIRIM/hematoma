@@ -1,0 +1,65 @@
+namespace report
+
+const TOAST: str = r"android.widget.Toast$TN"
+const TOAST_PATTERN: str = r"native global variable referencing android.widget.Toast$TN"
+const MANAGER: str = "android.permission.PermissionControllerManager"
+const MANAGER_PATTERN: str = "instance field android.permission.PermissionControllerManager#mContext"
+
+/// A dump with two classes for which Shark knows a leak: one by its GC root, one by its field.
+fn library_sample() -> heap.SampleHeap {
+    let sample = app_sample()
+    let _ = sample.class(TOAST, OBJECT, [("next", REFERENCE)])
+    let _ = sample.class(MANAGER, OBJECT, [("mContext", REFERENCE)])
+    sample
+}
+
+test "a leak can be known by its GC root, which has no label for it" {
+    let sample = library_sample()
+    let end = activity(mut sample, true, 0)
+    paths.root(mut sample, 1, sample.instance(TOAST, [("next", end)]), 4)
+    let text = text_of(sample, false)?
+    assert text.contains("\n0 APPLICATION LEAKS\n")
+    assert text.contains("\nLeak pattern: $TOAST_PATTERN\nDescription: ")
+    assert text.contains("\nSignature: ${sha1(TOAST_PATTERN)}\n")
+    assert text.contains(r"├─ android.widget.Toast$TN instance")
+    assert !text.contains("Library leak match")
+    let json = json_of(sample)?
+    assert json.contains("\"shortDescription\":\"$TOAST_PATTERN\"")
+    assert !json.contains("Library leak match")
+}
+
+test "the first known leak on the way gives its name to the trace" {
+    let sample = library_sample()
+    let end = activity(mut sample, true, 0)
+    let pair = sample.instance("p.Pair", [("a", end)])
+    let manager = sample.instance(MANAGER, [("mContext", pair)])
+    let node = sample.instance("p.Node", [("next", manager)])
+    paths.root(mut sample, 1, sample.instance(TOAST, [("next", node)]), 4)
+    let analysis = analyzed(sample)?
+    assert analysis.application_leaks.is_empty()
+    assert [leak.signature.clone() for leak in analysis.library_leaks] == [sha1(TOAST_PATTERN)]
+    let text = text_of(sample, false)?
+    assert text.contains("\nLeak pattern: $TOAST_PATTERN\n")
+    // The object with the other known reference still tells.
+    assert text.contains("\n│    Library leak match: $MANAGER_PATTERN\n│    ↓ PermissionControllerManager.mContext\n")
+}
+
+test "a known leak far above the leaking object counts" {
+    let sample = library_sample()
+    let end = activity(mut sample, true, 0)
+    let first = chain(mut sample, ["p.Node", "p.Node"], end)
+    paths.hold(mut sample, sample.instance(MANAGER, [("mContext", first)]))
+    let analysis = analyzed(sample)?
+    assert analysis.application_leaks.is_empty()
+    assert [leak.signature.clone() for leak in analysis.library_leaks] == [sha1(MANAGER_PATTERN)]
+}
+
+test "the label for a known leak comes before all others" {
+    let sample = library_sample()
+    let end = activity(mut sample, true, 0)
+    let manager = sample.instance(MANAGER, [("mContext", end)])
+    watch(mut sample, manager, "", false)
+    paths.hold(mut sample, manager)
+    assert text_of(sample, false)?.contains("\n│    Library leak match: $MANAGER_PATTERN\n│    key = the key\n")
+    assert json_of(sample)?.contains("\"labels\":[\"Library leak match: $MANAGER_PATTERN\",\"key = the key\",")
+}
