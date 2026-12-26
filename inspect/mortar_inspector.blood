@@ -1,0 +1,39 @@
+namespace inspect
+
+/// Inspects the objects of Square's libraries Mortar and Coordinators.
+@derive(Copy)
+struct MortarInspector {
+    presenter_view: heap.FieldKey
+    scope_dead: heap.FieldKey
+    scope_name: heap.FieldKey
+    coordinator_attached: heap.FieldKey
+}
+
+pub fn MortarInspector.new(mut heap: heap.Heap) -> MortarInspector needs { std.sys.Fs } fails { heap.HeapError } {
+    MortarInspector {
+        presenter_view: heap.key("mortar.Presenter", "view")?
+        scope_dead: heap.key("mortar.MortarScope", "dead")?
+        scope_name: heap.key("mortar.MortarScope", "name")?
+        coordinator_attached: heap.key("com.squareup.coordinators.Coordinator", "attached")?
+    }
+}
+
+pub fn MortarInspector.add_presenter(mortar: MortarInspector, mut heap: heap.Heap, presenter: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let has_none = heap.need(presenter, mortar.presenter_view)?.is_null()
+    findings.label(if has_none { "Presenter#view is null" } else { "Presenter#view is not null" })?
+}
+
+pub fn MortarInspector.add_scope(mortar: MortarInspector, mut heap: heap.Heap, scope: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let is_dead = heap.need_bool(scope, mortar.scope_dead)?
+    let name = heap.string(heap.need(scope, mortar.scope_name)?)? ?? "null"
+    if is_dead {
+        findings.leaking("mortar.MortarScope.dead is true for scope $name")?
+    } else {
+        findings.not_leaking("mortar.MortarScope.dead is false for scope $name")?
+    }
+}
+
+pub fn MortarInspector.add_coordinator(mortar: MortarInspector, mut heap: heap.Heap, coordinator: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let is_attached = heap.need(coordinator, mortar.coordinator_attached)?.as_bool()
+    findings.label(if is_attached is .Some(flag) { "Coordinator#attached is $flag" } else { "Coordinator#attached is null" })?
+}

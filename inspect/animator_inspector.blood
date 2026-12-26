@@ -1,0 +1,126 @@
+namespace inspect
+
+const OBJECT_ANIMATOR: str = "android.animation.ObjectAnimator"
+const VALUE_ANIMATOR: str = "android.animation.ValueAnimator"
+const ARRAY_LIST: str = "java.util.ArrayList"
+
+/// Lists the settings of animations and who listens to them.
+struct AnimatorInspector {
+    listeners: heap.FieldKey
+    property_name: heap.FieldKey
+    property: heap.FieldKey
+    name_of_property: heap.FieldKey
+    type_of_property: heap.FieldKey
+    /// The fields that every animation of an object must have, with the text in front of each.
+    flags: Vec<(str, heap.FieldKey)>
+    durations: Vec<(str, heap.FieldKey)>
+    repeat_count: heap.FieldKey
+    repeat_mode: heap.FieldKey
+    array_list: Option<ArrayListKeys>
+}
+
+/// How this Android version keeps the elements of an `ArrayList`.
+@derive(Copy)
+priv struct ArrayListKeys {
+    class: u32
+    elements: heap.FieldKey
+    size: heap.FieldKey
+}
+
+pub fn AnimatorInspector.new(mut heap: heap.Heap) -> AnimatorInspector needs { std.sys.Fs } fails { heap.HeapError } {
+    AnimatorInspector {
+        listeners: heap.key("android.animation.Animator", "mListeners")?
+        property_name: heap.key(OBJECT_ANIMATOR, "mPropertyName")?
+        property: heap.key(OBJECT_ANIMATOR, "mProperty")?
+        name_of_property: heap.key("android.util.Property", "mName")?
+        type_of_property: heap.key("android.util.Property", "mType")?
+        flags: [(name.clone(), heap.key(VALUE_ANIMATOR, name)?) for name in ["mInitialized", "mStarted", "mRunning", "mAnimationEndRequested"]]
+        durations: [(name.clone(), heap.key(VALUE_ANIMATOR, name)?) for name in ["mDuration", "mStartDelay"]]
+        repeat_count: heap.key(VALUE_ANIMATOR, "mRepeatCount")?
+        repeat_mode: heap.key(VALUE_ANIMATOR, "mRepeatMode")?
+        array_list: find_array_list(mut heap)?
+    }
+}
+
+/// The class of lists and its fields, or `None` when it keeps its elements in an unknown way.
+priv fn find_array_list(mut heap: heap.Heap) -> Option<ArrayListKeys> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(ARRAY_LIST)?) else { return .None }
+    // The second name is the one of old Android versions.
+    for name in ["elementData", "array"] {
+        let elements = heap.key(ARRAY_LIST, name)?
+        // Only a field of the class itself counts, so a gap above the class does not matter.
+        if (try heap.place(class, elements)).ok() is .Some(.Some(place)) && place.declaring == class {
+            return .Some(ArrayListKeys { class, elements, size: heap.key(ARRAY_LIST, "size")? })
+        }
+    }
+    .None
+}
+
+pub fn AnimatorInspector.add_listeners(animators: AnimatorInspector, mut heap: heap.Heap, animator: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(list) = heap.target_instance(heap.need(animator, animators.listeners)?)? else {
+        findings.label("mListeners = null")?
+        return
+    }
+    let elements = animators.list_elements(mut heap, list)?
+    let has_listener = false
+    if elements is .Some(array) {
+        for i in 0..array.len {
+            if heap.target(heap.element(array, i)?)? is .Some(listener) {
+                has_listener = true
+                findings.label("mListeners[$i] = ${heap.class_name_of(listener)?}")?
+            }
+        }
+    }
+    if !has_listener {
+        findings.label("mListeners is empty")?
+    }
+}
+
+/// The part of the array of a list that is in use. Like in Shark, `None` for a class that extends
+/// `ArrayList`.
+priv fn AnimatorInspector.list_elements(animators: AnimatorInspector, mut heap: heap.Heap, list: u32) -> Option<heap.Array> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(keys) = animators.array_list else { return .None }
+    if heap.class_of(list)? != keys.class {
+        return .None
+    }
+    let .Some(array) = heap.target_object_array(heap.need(list, keys.elements)?)? else { return .None }
+    let size = heap.need_int(list, keys.size)?
+    if size < 0 {
+        fail heap.wrong_field(list, keys.size, "a size")
+    }
+    .Some(heap.Array { len: std.num.min(size.to_u64(), array.len), ..array })
+}
+
+pub fn AnimatorInspector.add_object_animator(animators: AnimatorInspector, mut heap: heap.Heap, animator: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    findings.label("mPropertyName = ${text_or_null(mut heap, animator, animators.property_name)?}")?
+    if heap.target_instance(heap.need(animator, animators.property)?)? is .Some(property) {
+        findings.label("mProperty.mName = ${text_or_null(mut heap, property, animators.name_of_property)?}")?
+        let type_name = "null"
+        if heap.target(heap.need(property, animators.type_of_property)?)? is .Some(class) && heap.index.objects.kind(class) is .Class {
+            type_name = heap.class_name_of(class)?
+        }
+        findings.label("mProperty.mType = $type_name")?
+    } else {
+        findings.label("mProperty = null")?
+    }
+    for flag in animators.flags {
+        findings.label("${flag.0} = ${heap.need_bool(animator, flag.1)?}")?
+    }
+    for duration in animators.durations {
+        findings.label("${duration.0} = ${heap.need_long(animator, duration.1)?}")?
+    }
+    let count = heap.need_int(animator, animators.repeat_count)?
+    findings.label(if count == -1 { "mRepeatCount = INFINITE (-1)" } else { "mRepeatCount = $count" })?
+    findings.label(match heap.need_int(animator, animators.repeat_mode)? {
+        1 => "mRepeatMode = RESTART (1)"
+        2 => "mRepeatMode = REVERSE (2)"
+        mode => "mRepeatMode = Unknown ($mode)"
+    })?
+}
+
+/// The string in a field, or `null` when it holds something else. Unlike for other strings, Shark
+/// fails here when the object is not in the heap dump.
+priv fn text_or_null(mut heap: heap.Heap, instance: u32, key: heap.FieldKey) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(target) = heap.target_instance(heap.need(instance, key)?)? else { return "null" }
+    if heap.text_of(target)? is .Some(text) { heap.read_text(text)? } else { "null" }
+}

@@ -1,0 +1,98 @@
+namespace inspect
+
+/// What a leak report says about one object.
+///
+/// Each list is in the order in which Shark's inspectors ran, and a report prints it in that order:
+/// one label per line, and the reasons joined with " and ". No text is in a list twice. The order
+/// between texts of different lists has no meaning.
+pub struct ObjectFindings {
+    pub labels: Vec<str>
+    /// Why the object should be gone.
+    pub leaking_reasons: Vec<str>
+    /// Why the object is still in use.
+    pub not_leaking_reasons: Vec<str>
+}
+
+pub fn ObjectFindings.is_empty(findings: ObjectFindings) -> bool {
+    findings.labels.is_empty() && findings.leaking_reasons.is_empty() && findings.not_leaking_reasons.is_empty()
+}
+
+/// The most bytes of text about one object. A damaged dump can name one long text many times, which
+/// would fill the memory.
+const MAX_TEXT_LEN: u64 = 67_108_864
+
+/// Collects the findings of all inspectors about one object.
+struct FindingsDraft {
+    object_id: u64
+    text_len: u64
+    findings: ObjectFindings
+}
+
+pub fn FindingsDraft.new(object_id: u64) -> FindingsDraft {
+    FindingsDraft {
+        object_id
+        text_len: 0
+        findings: ObjectFindings { labels: [], leaking_reasons: [], not_leaking_reasons: [] }
+    }
+}
+
+priv fn FindingsDraft.count(mut draft: FindingsDraft, text: str) fails { heap.HeapError } {
+    draft.text_len += text.len()
+    if draft.text_len > MAX_TEXT_LEN {
+        fail .TooMuchText(draft.object_id)
+    }
+}
+
+pub fn FindingsDraft.label(mut draft: FindingsDraft, move text: str) fails { heap.HeapError } {
+    draft.count(text)?
+    draft.findings.labels.push(text)
+}
+
+pub fn FindingsDraft.leaking(mut draft: FindingsDraft, move text: str) fails { heap.HeapError } {
+    draft.count(text)?
+    draft.findings.leaking_reasons.push(text)
+}
+
+pub fn FindingsDraft.not_leaking(mut draft: FindingsDraft, move text: str) fails { heap.HeapError } {
+    draft.count(text)?
+    draft.findings.not_leaking_reasons.push(text)
+}
+
+/// Adds all findings about another object, each with the prefix in front.
+pub fn FindingsDraft.add_from(mut draft: FindingsDraft, other: ObjectFindings, prefix: str) fails { heap.HeapError } {
+    for text in other.labels {
+        draft.label("$prefix$text")?
+    }
+    for text in other.leaking_reasons {
+        draft.leaking("$prefix$text")?
+    }
+    for text in other.not_leaking_reasons {
+        draft.not_leaking("$prefix$text")?
+    }
+}
+
+pub fn FindingsDraft.finish(move draft: FindingsDraft) -> ObjectFindings {
+    let FindingsDraft { findings, .. } = move draft
+    drop_repeated(mut findings.labels)
+    drop_repeated(mut findings.leaking_reasons)
+    drop_repeated(mut findings.not_leaking_reasons)
+    findings
+}
+
+/// Keeps the first of each text.
+priv fn drop_repeated(mut texts: Vec<str>) {
+    if texts.len() < 2 {
+        return
+    }
+    let places = [i for i in 0..texts.len()]
+    places.sort_by { a, b => if texts[a] == texts[b] { a.cmp(b) } else { texts[a].cmp(texts[b]) } }
+    let is_repeated = Vec.filled(texts.len(), false)
+    for i in 1..places.len() {
+        is_repeated[places[i]] = texts[places[i]] == texts[places[i - 1]]
+    }
+    let i: u64 = 0
+    texts.retain { _ =>
+        i += 1
+        !is_repeated[i - 1]
+    }
+}

@@ -1,0 +1,88 @@
+namespace inspect
+
+const RESOURCE_NAMES: str = "shark.AndroidResourceIdNames"
+
+/// The names of resources that LeakCanary left in the memory of the app before the dump.
+struct ResourceNames {
+    ids_key: heap.FieldKey
+    names_key: heap.FieldKey
+    /// Read when the first view is met.
+    state: ResourceNamesState
+}
+
+priv enum ResourceNamesState {
+    NotReadYet
+    Missing
+    /// The names stay in the file. The id at a place belongs to the name at the same place.
+    Known { holder: u32, ids: heap.Array, names: heap.Array }
+    Unusable { why: heap.HeapError }
+}
+
+pub fn ResourceNames.new(mut heap: heap.Heap) -> ResourceNames needs { std.sys.Fs } fails { heap.HeapError } {
+    ResourceNames {
+        ids_key: heap.key(RESOURCE_NAMES, "resourceIds")?
+        names_key: heap.key(RESOURCE_NAMES, "names")?
+        state: .NotReadYet
+    }
+}
+
+/// Whether the heap dump holds names of resources at all.
+pub fn ResourceNames.are_known(mut names: ResourceNames, mut heap: heap.Heap) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
+    if names.state is .NotReadYet {
+        names.state = match try names.read(mut heap) {
+            .Ok(state) => state.clone()
+            .Err(why) => .Unusable(why.clone())
+        }
+    }
+    match names.state {
+        .Known { .. } => true
+        .NotReadYet | .Missing => false
+        .Unusable(why) => fail why.clone()
+    }
+}
+
+/// The name of the resource, or `None` when nothing is known about it.
+pub fn ResourceNames.of(names: ResourceNames, mut heap: heap.Heap, id: i32) -> Option<str> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Known { holder, ids, names: texts } = names.state else { return .None }
+    // Shark trusts that the ids are sorted. When they are not, this search still ends like its own.
+    let start: u64 = 0
+    let end = ids.len
+    while start < end {
+        let middle = start + (end - start - 1) / 2
+        let found = heap.element(ids, middle)?.bits.to_i32()
+        if found == id {
+            if middle >= texts.len {
+                fail heap.wrong_field(holder, names.names_key, "as long as the ids")
+            }
+            return heap.string(heap.element(texts, middle)?)?
+        }
+        if found < id {
+            start = middle + 1
+        } else {
+            end = middle
+        }
+    }
+    .None
+}
+
+priv fn ResourceNames.read(names: ResourceNames, mut heap: heap.Heap) -> ResourceNamesState needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(RESOURCE_NAMES)?) else { return .Missing }
+    let .Some(field) = heap.static_value(class, "holderField")? else {
+        fail .NoField { id: heap.index.classes.id(class), field: "$RESOURCE_NAMES.holderField" }
+    }
+    let .Some(holder) = heap.target_instance(field)? else { return .Missing }
+    let ids = if heap.target(heap.need(holder, names.ids_key)?)? is .Some(object) { heap.array(object)? } else { Option<heap.Array>.None }
+    let .Some(ids_array) = ids else { fail heap.wrong_field(holder, names.ids_key, "an array of ints") }
+    if !(ids_array.element_type is .Int) {
+        fail heap.wrong_field(holder, names.ids_key, "an array of ints")
+    }
+    let .Some(texts) = heap.target_object_array(heap.need(holder, names.names_key)?)? else {
+        fail heap.wrong_field(holder, names.names_key, "an array of strings")
+    }
+    for i in 0..texts.len {
+        if heap.text(heap.element(texts, i)?)?.is_none() {
+            fail heap.wrong_field(holder, names.names_key, "an array of strings")
+        }
+    }
+    .Known { holder, ids: ids_array, names: texts }
+}

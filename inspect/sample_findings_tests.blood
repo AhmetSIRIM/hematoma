@@ -1,0 +1,55 @@
+namespace inspect
+
+const REFERENCE: u8 = 2
+const BOOLEAN: u8 = 4
+const INT: u8 = 10
+const LONG: u8 = 11
+
+const OBJECT: str = "java.lang.Object"
+const WRAPPER: str = "android.content.ContextWrapper"
+const CONTEXT_IMPL: str = "android.app.ContextImpl"
+
+/// A dump with the contexts of Android and an app that extends them.
+fn context_sample(id_size: u64) -> heap.SampleHeap {
+    let sample = heap.SampleHeap.new(id_size)
+    let _ = sample.class("android.content.Context", OBJECT, [])
+    let _ = sample.class(WRAPPER, "android.content.Context", [("mBase", REFERENCE)])
+    let _ = sample.class(CONTEXT_IMPL, "android.content.Context", [("mOuterContext", REFERENCE)])
+    let _ = sample.class(ACTIVITY, WRAPPER, [("mDestroyed", BOOLEAN)])
+    let _ = sample.class("p.Main", ACTIVITY, [])
+    let _ = sample.class(APPLICATION, WRAPPER, [])
+    let _ = sample.class("p.App", APPLICATION, [])
+    let _ = sample.class(SERVICE, WRAPPER, [])
+    let _ = sample.class("p.Sync", SERVICE, [])
+    sample
+}
+
+/// What the inspectors say about the object with this id: first the labels, then the reasons.
+fn said(sample: heap.SampleHeap, id: u64) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, heap.HeapError } {
+    sample.save("a.hprof")?
+    said_in_file(id)?
+}
+
+fn said_in_file(id: u64) -> Vec<str> needs { std.sys.Fs } fails { heap.HeapError } {
+    let dump = heap.Heap.open("a.hprof")?
+    defer heap.Heap.close(move dump)
+    let references = leaks.read_keyed_references(mut dump)?
+    let inspector = ObjectInspector.new(mut dump, move references)?
+    let object = dump.index.objects.find(id) ?? hprof.NONE
+    let findings = inspector.inspect(mut dump, object)?
+    let lines = findings.labels.clone()
+    lines.append_move(["leaking: $reason" for reason in findings.leaking_reasons])
+    lines.append_move(["not leaking: $reason" for reason in findings.not_leaking_reasons])
+    lines
+}
+
+/// Why the inspectors fail for the object, or an empty text when they do not.
+fn failure(sample: heap.SampleHeap, id: u64) -> str fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        match try said_in_file(id) {
+            .Ok(_) => ""
+            .Err(why) => "$why"
+        }
+    }
+}

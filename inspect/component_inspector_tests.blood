@@ -1,0 +1,148 @@
+namespace inspect
+
+test "an activity tells whether it is destroyed" {
+    for id_size in [4u64, 8] {
+        let sample = context_sample(id_size)
+        let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+        let alive = sample.instance("p.Main", [])
+        provide { std.sys.MemFs } {
+            assert said(sample, dead)? == ["leaking: Activity#mDestroyed is true"]
+            assert said(sample, alive)? == ["not leaking: Activity#mDestroyed is false"]
+        }
+    }
+}
+
+test "an activity of an old version does not tell" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class(WRAPPER, OBJECT, [("mBase", REFERENCE)])
+    let _ = sample.class(ACTIVITY, WRAPPER, [])
+    let activity = sample.instance(ACTIVITY, [])
+    let wrapper = sample.instance(WRAPPER, [("mBase", activity)])
+    provide { std.sys.MemFs } {
+        assert said(sample, activity)?.is_empty()
+        assert said(sample, wrapper)?.is_empty()
+    }
+}
+
+test "an application and an activity thread are never leaking" {
+    let sample = context_sample(4)
+    let _ = sample.class("android.app.ActivityThread", OBJECT, [])
+    let app = sample.instance("p.App", [])
+    let thread = sample.instance("android.app.ActivityThread", [])
+    provide { std.sys.MemFs } {
+        assert said(sample, app)? == ["not leaking: Application is a singleton"]
+        assert said(sample, thread)? == ["not leaking: ActivityThread is a singleton"]
+    }
+}
+
+test "a service is leaking when the activity thread does not hold it" {
+    let sample = context_sample(4)
+    let gone = sample.instance("p.Sync", [])
+    let held = sample.instance("p.Sync", [])
+    let _ = sample.class("android.util.ArrayMap", OBJECT, [("mArray", REFERENCE)])
+    let entries = sample.object_array("java.lang.Object", [gone, held])
+    let services = sample.instance("android.util.ArrayMap", [("mArray", entries)])
+    let thread = sample.next_id()
+    assert failure(sample, held)? == "class android.app.ActivityThread is not in the heap dump"
+    let _ = sample.class_with_statics("android.app.ActivityThread", OBJECT, [("mServices", REFERENCE)], [("sCurrentActivityThread", REFERENCE, thread)])
+    sample.instance_with_id(thread, "android.app.ActivityThread", [("mServices", services)])
+    provide { std.sys.MemFs } {
+        assert said(sample, held)? == ["not leaking: Service held by ActivityThread"]
+        assert said(sample, gone)? == ["leaking: Service not held by ActivityThread"]
+    }
+}
+
+test "fields that lead to a context are named with what it wraps" {
+    let sample = context_sample(8)
+    let _ = sample.class("p.Base", OBJECT, [("size", INT), ("near", REFERENCE)])
+    let _ = sample.class("p.Middle", "p.Base", [("count", LONG)])
+    let _ = sample.class("p.Holder", "p.Middle", [("direct", REFERENCE), ("flag", BOOLEAN), ("wrapped", REFERENCE), ("other", REFERENCE)])
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    let app = sample.instance("p.App", [])
+    let around_dead = sample.instance(WRAPPER, [("mBase", dead)])
+    let around_app = sample.instance(WRAPPER, [("mBase", app)])
+    let base = sample.instance(CONTEXT_IMPL, [("mOuterContext", app)])
+    let first = sample.instance("p.Holder", [("size", 7), ("near", around_app), ("count", 9), ("direct", dead), ("wrapped", around_dead), ("other", base)])
+    let second = sample.instance("p.Holder", [("direct", app)])
+    provide { std.sys.MemFs } {
+        assert said(sample, first)? == [
+            "direct instance of p.Main with mDestroyed = true"
+            "wrapped instance of android.content.ContextWrapper, wrapping activity p.Main with mDestroyed = true"
+            "other instance of android.app.ContextImpl"
+            "near instance of android.content.ContextWrapper, wrapping p.App"
+        ]
+        assert said(sample, second)? == ["direct instance of p.App"]
+    }
+}
+
+test "a wrapper says what it wraps" {
+    let sample = context_sample(4)
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    let alive = sample.instance("p.Main", [])
+    let app = sample.instance("p.App", [])
+    let service = sample.instance("p.Sync", [])
+    let around_dead = sample.instance(WRAPPER, [("mBase", dead)])
+    let around_alive = sample.instance(WRAPPER, [("mBase", alive)])
+    let around_app = sample.instance(WRAPPER, [("mBase", app)])
+    let around_service = sample.instance(WRAPPER, [("mBase", service)])
+    let around_nothing = sample.instance(WRAPPER, [])
+    provide { std.sys.MemFs } {
+        assert said(sample, around_dead)?.contains("leaking: ContextWrapper wraps an Activity with Activity.mDestroyed true")
+        assert said(sample, around_alive)?.contains("ContextWrapper wraps an Activity with Activity.mDestroyed false")
+        assert said(sample, around_app)?.contains("ContextWrapper wraps an Application context")
+        assert said(sample, around_service)?.contains("ContextWrapper wraps a Service context")
+        assert said(sample, around_nothing)? == ["ContextWrapper does not wrap a known Android context"]
+    }
+}
+
+test "the base of a context says what stands outside of it" {
+    let sample = context_sample(4)
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    let alive = sample.instance("p.Main", [])
+    let app = sample.instance("p.App", [])
+    let service = sample.instance("p.Sync", [])
+    let of_dead = sample.instance(CONTEXT_IMPL, [("mOuterContext", dead)])
+    let of_alive = sample.instance(CONTEXT_IMPL, [("mOuterContext", alive)])
+    let of_app = sample.instance(CONTEXT_IMPL, [("mOuterContext", app)])
+    let of_service = sample.instance(CONTEXT_IMPL, [("mOuterContext", service)])
+    let of_itself = sample.next_id()
+    sample.instance_with_id(of_itself, CONTEXT_IMPL, [("mOuterContext", of_itself)])
+    let of_nothing = sample.instance(CONTEXT_IMPL, [])
+    provide { std.sys.MemFs } {
+        assert said(sample, of_dead)?.contains("leaking: ContextImpl.mOuterContext is an instance of p.Main with Activity.mDestroyed true")
+        assert said(sample, of_alive)?.contains("not leaking: ContextImpl.mOuterContext is an instance of p.Main with Activity.mDestroyed false")
+        assert said(sample, of_app)?.contains("not leaking: ContextImpl.mOuterContext is an instance of p.App which extends android.app.Application")
+        assert said(sample, of_service)?.contains("ContextImpl.mOuterContext is an instance of p.Sync")
+        assert said(sample, of_itself)?.contains("ContextImpl.mOuterContext == ContextImpl.this: not tied to any particular lifecycle")
+    }
+    assert failure(sample, of_nothing)?.contains("android.app.ContextImpl.mOuterContext")
+}
+
+test "the manager of the application context speaks for its context" {
+    let sample = context_sample(4)
+    let _ = sample.class("android.app.ApplicationContextManager", OBJECT, [("mContext", REFERENCE)])
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    let context = sample.instance(CONTEXT_IMPL, [("mOuterContext", dead)])
+    let manager = sample.instance("android.app.ApplicationContextManager", [("mContext", context)])
+    provide { std.sys.MemFs } {
+        assert said(sample, manager)? == [
+            "mContext instance of android.app.ContextImpl"
+            "leaking: ApplicationContextManager.mContext.mOuterContext is an instance of p.Main with Activity.mDestroyed true"
+        ]
+    }
+}
+
+test "wrappers in a loop or in a long chain come to an end" {
+    let sample = context_sample(4)
+    let start = sample.next_id()
+    let end = sample.instance(WRAPPER, [("mBase", start)])
+    sample.instance_with_id(start, WRAPPER, [("mBase", end)])
+    let context = sample.instance("p.App", [])
+    for _ in 0..3000 {
+        context = sample.instance(WRAPPER, [("mBase", context)])
+    }
+    provide { std.sys.MemFs } {
+        assert said(sample, start)?.contains("ContextWrapper does not wrap a known Android context")
+        assert said(sample, context)?.contains("ContextWrapper wraps an Application context")
+    }
+}

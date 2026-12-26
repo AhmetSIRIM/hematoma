@@ -1,0 +1,146 @@
+namespace inspect
+
+test "a package of an app lists its receivers by context" {
+    let sample = context_sample(4)
+    let _ = sample.class("p.Receiver", OBJECT, [])
+    let _ = sample.class("android.util.ArrayMap", OBJECT, [("mArray", REFERENCE)])
+    let _ = sample.class("android.app.LoadedApk", OBJECT, [("mReceivers", REFERENCE)])
+    let app = sample.instance("p.App", [])
+    let receiver = sample.instance("p.Receiver", [])
+    let other = sample.instance(OBJECT, [])
+    let inner_entries = sample.object_array(OBJECT, [receiver, other, 0, 0])
+    let inner = sample.instance("android.util.ArrayMap", [("mArray", inner_entries)])
+    let entries = sample.object_array(OBJECT, [app, inner, 0, 0])
+    let receivers = sample.instance("android.util.ArrayMap", [("mArray", entries)])
+    let package = sample.instance("android.app.LoadedApk", [("mReceivers", receivers)])
+    provide { std.sys.MemFs } {
+        assert said(sample, package)? == ["Receivers", "..App@$app", "....Receiver@$receiver"]
+    }
+}
+
+test "objects of Mortar and Coordinators tell whether they are in use" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("mortar.Presenter", OBJECT, [("view", REFERENCE)])
+    let _ = sample.class("mortar.MortarScope", OBJECT, [("dead", BOOLEAN), ("name", REFERENCE)])
+    let _ = sample.class("com.squareup.coordinators.Coordinator", OBJECT, [("attached", BOOLEAN)])
+    let name = sample.string("login")
+    let other = sample.instance(OBJECT, [])
+    let presenter = sample.instance("mortar.Presenter", [("view", other)])
+    let idle_presenter = sample.instance("mortar.Presenter", [])
+    let dead_scope = sample.instance("mortar.MortarScope", [("dead", 1), ("name", name)])
+    let scope = sample.instance("mortar.MortarScope", [("name", name)])
+    let attached = sample.instance("com.squareup.coordinators.Coordinator", [("attached", 1)])
+    let detached = sample.instance("com.squareup.coordinators.Coordinator", [])
+    provide { std.sys.MemFs } {
+        assert said(sample, presenter)? == ["Presenter#view is not null"]
+        assert said(sample, idle_presenter)? == ["Presenter#view is null"]
+        assert said(sample, dead_scope)? == ["leaking: mortar.MortarScope.dead is true for scope login"]
+        assert said(sample, scope)? == ["not leaking: mortar.MortarScope.dead is false for scope login"]
+        assert said(sample, attached)? == ["Coordinator#attached is true"]
+        assert said(sample, detached)? == ["Coordinator#attached is false"]
+    }
+}
+
+test "a recomposer goes by its state" {
+    let sample = heap.SampleHeap.new(8)
+    let _ = sample.class("java.lang.Enum", OBJECT, [("name", REFERENCE)])
+    let _ = sample.class("kotlinx.coroutines.flow.StateFlowImpl", OBJECT, [("_state", REFERENCE)])
+    let _ = sample.class("androidx.compose.runtime.Recomposer", OBJECT, [("_state", REFERENCE)])
+    let recomposers: Vec<u64> = []
+    for text in ["ShutDown", "Idle", "Inactive"] {
+        let name = sample.string(text)
+        let state = sample.instance("java.lang.Enum", [("name", name)])
+        let flow = sample.instance("kotlinx.coroutines.flow.StateFlowImpl", [("_state", state)])
+        recomposers.push(sample.instance("androidx.compose.runtime.Recomposer", [("_state", flow)]))
+    }
+    provide { std.sys.MemFs } {
+        assert said(sample, recomposers[0])? == ["leaking: Recomposer is in state ShutDown"]
+        assert said(sample, recomposers[1])? == ["not leaking: Recomposer is in state Idle"]
+        assert said(sample, recomposers[2])? == ["Recomposer is in state Inactive"]
+    }
+}
+
+test "a composition goes by the field that its version has" {
+    let sample = heap.SampleHeap.new(4)
+    let class = "androidx.compose.runtime.CompositionImpl"
+    let _ = sample.class(class, OBJECT, [])
+    let unknown = sample.instance(class, [])
+    provide { std.sys.MemFs } {
+        assert said(sample, unknown)? == ["Composition disposal state unknown (no disposed or state field)"]
+    }
+    let with_flag = heap.SampleHeap.new(4)
+    let _ = with_flag.class(class, OBJECT, [("disposed", BOOLEAN)])
+    let disposed = with_flag.instance(class, [("disposed", 1)])
+    let used = with_flag.instance(class, [])
+    provide { std.sys.MemFs } {
+        assert said(with_flag, disposed)? == ["leaking: Composition disposed"]
+        assert said(with_flag, used)? == ["not leaking: Composition not disposed"]
+    }
+    let with_state = heap.SampleHeap.new(4)
+    let _ = with_state.class(class, OBJECT, [("state", INT)])
+    let running = with_state.instance(class, [])
+    let gone = with_state.instance(class, [("state", 3)])
+    provide { std.sys.MemFs } {
+        assert said(with_state, running)? == ["not leaking: Composition running"]
+        assert said(with_state, gone)? == ["leaking: Composition disposed"]
+    }
+}
+
+test "an animator lists its listeners" {
+    for field in ["elementData", "array"] {
+        let sample = heap.SampleHeap.new(4)
+        let _ = sample.class(ARRAY_LIST, OBJECT, [(field.clone(), REFERENCE), ("size", INT)])
+        let _ = sample.class("p.Listener", OBJECT, [])
+        let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+        let listener = sample.instance("p.Listener", [])
+        // The place after the last element still holds an old one.
+        let elements = sample.object_array(OBJECT, [0, listener, listener])
+        let list = sample.instance(ARRAY_LIST, [(field.clone(), elements), ("size", 2)])
+        let empty = sample.instance(ARRAY_LIST, [(field.clone(), elements)])
+        let animator = sample.instance("android.animation.Animator", [("mListeners", list)])
+        let of_empty = sample.instance("android.animation.Animator", [("mListeners", empty)])
+        let without = sample.instance("android.animation.Animator", [])
+        provide { std.sys.MemFs } {
+            assert said(sample, animator)? == ["mListeners[1] = p.Listener"]
+            assert said(sample, of_empty)? == ["mListeners is empty"]
+            assert said(sample, without)? == ["mListeners = null"]
+        }
+    }
+}
+
+test "an animator of a property prints how it runs" {
+    let sample = heap.SampleHeap.new(8)
+    let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+    let _ = sample.class(VALUE_ANIMATOR, "android.animation.Animator", [
+        ("mInitialized", BOOLEAN), ("mStarted", BOOLEAN), ("mRunning", BOOLEAN), ("mAnimationEndRequested", BOOLEAN), ("mDuration", LONG)
+        ("mStartDelay", LONG), ("mRepeatCount", INT), ("mRepeatMode", INT)
+    ])
+    let _ = sample.class(OBJECT_ANIMATOR, VALUE_ANIMATOR, [("mPropertyName", REFERENCE), ("mProperty", REFERENCE)])
+    let _ = sample.class("android.util.Property", OBJECT, [("mName", REFERENCE), ("mType", REFERENCE)])
+    let name = sample.string("alpha")
+    let property = sample.instance("android.util.Property", [("mName", name), ("mType", sample.class_id(OBJECT))])
+    let endless = sample.instance(OBJECT_ANIMATOR, [
+        ("mPropertyName", name), ("mProperty", property), ("mStarted", 1), ("mDuration", 300), ("mRepeatCount", 0xffff_ffff), ("mRepeatMode", 2)
+    ])
+    let plain = sample.instance(OBJECT_ANIMATOR, [("mRepeatMode", 1), ("mRepeatCount", 3)])
+    provide { std.sys.MemFs } {
+        assert said(sample, endless)? == [
+            "mListeners = null"
+            "mPropertyName = alpha"
+            "mProperty.mName = alpha"
+            "mProperty.mType = java.lang.Object"
+            "mInitialized = false"
+            "mStarted = true"
+            "mRunning = false"
+            "mAnimationEndRequested = false"
+            "mDuration = 300"
+            "mStartDelay = 0"
+            "mRepeatCount = INFINITE (-1)"
+            "mRepeatMode = REVERSE (2)"
+        ]
+        let lines = said(sample, plain)?
+        for line in ["mPropertyName = null", "mProperty = null", "mRepeatCount = 3", "mRepeatMode = RESTART (1)"] {
+            assert lines.contains(line)
+        }
+    }
+}

@@ -1,0 +1,77 @@
+namespace inspect
+
+const FRAGMENT: str = "android.app.Fragment"
+const SUPPORT_FRAGMENT: str = "android.support.v4.app.Fragment"
+const ANDROIDX_FRAGMENT: str = "androidx.fragment.app.Fragment"
+
+/// Inspects the fragments of Android, of its support library, and of AndroidX.
+@derive(Copy)
+struct FragmentInspector {
+    manager: heap.FieldKey
+    tag: heap.FieldKey
+    support_manager: heap.FieldKey
+    support_tag: heap.FieldKey
+    lifecycle: heap.FieldKey
+    androidx_tag: heap.FieldKey
+}
+
+pub fn FragmentInspector.new(mut heap: heap.Heap) -> FragmentInspector needs { std.sys.Fs } fails { heap.HeapError } {
+    FragmentInspector {
+        manager: heap.key(FRAGMENT, "mFragmentManager")?
+        tag: heap.key(FRAGMENT, "mTag")?
+        support_manager: heap.key(SUPPORT_FRAGMENT, "mFragmentManager")?
+        support_tag: heap.key(SUPPORT_FRAGMENT, "mTag")?
+        lifecycle: heap.key(ANDROIDX_FRAGMENT, "mLifecycleRegistry")?
+        androidx_tag: heap.key(ANDROIDX_FRAGMENT, "mTag")?
+    }
+}
+
+pub fn FragmentInspector.add_fragment(fragments: FragmentInspector, mut heap: heap.Heap, fragment: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    add_manager(mut heap, fragment, fragments.manager, mut findings)?
+    add_tag(mut heap, fragment, fragments.tag, "Fragment.mTag=", mut findings)?
+}
+
+pub fn FragmentInspector.add_support_fragment(fragments: FragmentInspector, mut heap: heap.Heap, fragment: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    add_manager(mut heap, fragment, fragments.support_manager, mut findings)?
+    add_tag(mut heap, fragment, fragments.support_tag, "Fragment.mTag=", mut findings)?
+}
+
+pub fn FragmentInspector.add_androidx_fragment(fragments: FragmentInspector, mut heap: heap.Heap, lifecycles: leaks.LifecycleStates, fragment: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    if heap.target_instance(heap.need(fragment, fragments.lifecycle)?)? is .Some(registry) {
+        let state = lifecycles.name_of(mut heap, registry)?
+        let text = "Fragment.mLifecycleRegistry.state is ${heap.read_text(state)?}"
+        if heap.is_text(state, "DESTROYED")? {
+            findings.leaking(text)?
+        } else {
+            findings.not_leaking(text)?
+        }
+    } else {
+        findings.label("Fragment.mLifecycleRegistry = null")?
+    }
+    add_tag(mut heap, fragment, fragments.androidx_tag, "Fragment.mTag = ", mut findings)?
+}
+
+priv fn add_manager(mut heap: heap.Heap, fragment: u32, manager: heap.FieldKey, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    if heap.need(fragment, manager)?.is_null() {
+        findings.leaking("Fragment#mFragmentManager is null")?
+    } else {
+        findings.not_leaking("Fragment#mFragmentManager is not null")?
+    }
+}
+
+priv fn add_tag(mut heap: heap.Heap, fragment: u32, key: heap.FieldKey, before: str, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(field) = heap.get(fragment, key)? else { return }
+    if heap.string(field)? is .Some(tag) && !tag.is_empty() {
+        findings.label("$before$tag")?
+    }
+}
+
+priv fn add_lifecycle_registry(mut heap: heap.Heap, lifecycles: leaks.LifecycleStates, registry: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let state = lifecycles.name_of(mut heap, registry)?
+    if heap.is_text(state, "DESTROYED")? {
+        // No reason: a fragment without a view keeps the destroyed registry of the view.
+        findings.label("state = DESTROYED")?
+    } else {
+        findings.not_leaking("state is ${heap.read_text(state)?}")?
+    }
+}

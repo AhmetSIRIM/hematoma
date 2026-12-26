@@ -1,0 +1,44 @@
+namespace inspect
+
+test "fragments of Android and of its support library are gone without a manager" {
+    let sample = heap.SampleHeap.new(4)
+    let other = sample.instance(OBJECT, [])
+    let tag = sample.string("list")
+    let empty_tag = sample.string("")
+    for class in [FRAGMENT, SUPPORT_FRAGMENT] {
+        let _ = sample.class(class, OBJECT, [("mFragmentManager", REFERENCE), ("mTag", REFERENCE)])
+        let alive = sample.instance(class, [("mFragmentManager", other), ("mTag", tag)])
+        let gone = sample.instance(class, [("mTag", empty_tag)])
+        provide { std.sys.MemFs } {
+            assert said(sample, alive)? == ["Fragment.mTag=list", "not leaking: Fragment#mFragmentManager is not null"]
+            assert said(sample, gone)? == ["leaking: Fragment#mFragmentManager is null"]
+        }
+    }
+}
+
+test "a fragment of AndroidX and its registry go by the state of the registry" {
+    for field in ["state", "mState"] {
+        let sample = heap.SampleHeap.new(8)
+        let _ = sample.class("java.lang.Enum", OBJECT, [("name", REFERENCE)])
+        let _ = sample.class("p.State", "java.lang.Enum", [])
+        let _ = sample.class("androidx.lifecycle.LifecycleRegistry", OBJECT, [(field.clone(), REFERENCE)])
+        let _ = sample.class(ANDROIDX_FRAGMENT, OBJECT, [("mLifecycleRegistry", REFERENCE), ("mTag", REFERENCE)])
+        let name = sample.string("DESTROYED")
+        let destroyed = sample.instance("p.State", [("name", name)])
+        let other_name = sample.string("RESUMED")
+        let resumed = sample.instance("p.State", [("name", other_name)])
+        let dead_registry = sample.instance("androidx.lifecycle.LifecycleRegistry", [(field.clone(), destroyed)])
+        let registry = sample.instance("androidx.lifecycle.LifecycleRegistry", [(field.clone(), resumed)])
+        let tag = sample.string("list")
+        let dead = sample.instance(ANDROIDX_FRAGMENT, [("mLifecycleRegistry", dead_registry), ("mTag", tag)])
+        let alive = sample.instance(ANDROIDX_FRAGMENT, [("mLifecycleRegistry", registry)])
+        let old = sample.instance(ANDROIDX_FRAGMENT, [])
+        provide { std.sys.MemFs } {
+            assert said(sample, dead)? == ["Fragment.mTag = list", "leaking: Fragment.mLifecycleRegistry.state is DESTROYED"]
+            assert said(sample, alive)? == ["not leaking: Fragment.mLifecycleRegistry.state is RESUMED"]
+            assert said(sample, old)? == ["Fragment.mLifecycleRegistry = null"]
+            assert said(sample, dead_registry)? == ["state = DESTROYED"]
+            assert said(sample, registry)? == ["not leaking: state is RESUMED"]
+        }
+    }
+}

@@ -1,0 +1,60 @@
+namespace inspect
+
+test "a dialog and a window tell whether they are gone" {
+    let sample = context_sample(4)
+    let _ = sample.class("android.app.Dialog", OBJECT, [("mDecor", REFERENCE)])
+    let _ = sample.class("android.view.Window", OBJECT, [("mDestroyed", BOOLEAN)])
+    let other = sample.instance(OBJECT, [])
+    let shown = sample.instance("android.app.Dialog", [("mDecor", other)])
+    let hidden = sample.instance("android.app.Dialog", [])
+    let destroyed = sample.instance("android.view.Window", [("mDestroyed", 1)])
+    let open = sample.instance("android.view.Window", [])
+    provide { std.sys.MemFs } {
+        assert said(sample, shown)? == ["Dialog#mDecor is not null"]
+        assert said(sample, hidden)? == ["Dialog#mDecor is null"]
+        assert said(sample, destroyed)? == ["leaking: Window#mDestroyed is true"]
+        // Not a reason to keep it: an activity can lose its window before the window is destroyed.
+        assert said(sample, open)? == ["Window#mDestroyed is false"]
+    }
+}
+
+test "the root of a window says what it shows" {
+    let sample = context_sample(4)
+    let _ = sample.class("android.view.WindowManager$$LayoutParams", OBJECT, [("mTitle", REFERENCE), ("type", INT)])
+    let _ = sample.class("android.view.ViewRootImpl", OBJECT, [("mView", REFERENCE), ("mContext", REFERENCE), ("mWindowAttributes", REFERENCE)])
+    let other = sample.instance(OBJECT, [])
+    let app = sample.instance("p.App", [])
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    let title = sample.string("Toast")
+    let of_toast = sample.instance("android.view.WindowManager$$LayoutParams", [("mTitle", title), ("type", 2005)])
+    let nameless = sample.instance("android.view.WindowManager$$LayoutParams", [("type", 1)])
+    let toast = sample.instance("android.view.ViewRootImpl", [("mView", other), ("mContext", app), ("mWindowAttributes", of_toast)])
+    let of_dead = sample.instance("android.view.ViewRootImpl", [("mView", other), ("mContext", dead), ("mWindowAttributes", nameless)])
+    let gone = sample.instance("android.view.ViewRootImpl", [("mContext", app), ("mWindowAttributes", nameless)])
+    provide { std.sys.MemFs } {
+        for line in ["ViewRootImpl#mView is not null", "mWindowAttributes.mTitle = \"Toast\"", "mWindowAttributes.type = 2005 (Toast)"] {
+            assert said(sample, toast)?.contains(line)
+        }
+        for line in ["leaking: ViewRootImpl#mView is null", "mWindowAttributes.mTitle is null", "mWindowAttributes.type = 1"] {
+            assert said(sample, gone)?.contains(line)
+        }
+        assert said(sample, of_dead)?.contains("leaking: ViewRootImpl.mContext references a destroyed activity, did you forget to cancel toasts or dismiss dialogs?")
+    }
+}
+
+test "a toast tells whether it is showing" {
+    let sample = heap.SampleHeap.new(8)
+    let _ = sample.class("android.widget.Toast$$TN", OBJECT, [("mWM", REFERENCE), ("mView", REFERENCE)])
+    let _ = sample.class("android.widget.Toast", OBJECT, [("mTN", REFERENCE)])
+    let other = sample.instance(OBJECT, [])
+    let toasts: Vec<u64> = []
+    for (manager, view) in [(other, other), (other, 0), (0, other)] {
+        let window = sample.instance("android.widget.Toast$$TN", [("mWM", manager), ("mView", view)])
+        toasts.push(sample.instance("android.widget.Toast", [("mTN", window)]))
+    }
+    provide { std.sys.MemFs } {
+        assert said(sample, toasts[0])? == ["not leaking: This toast is showing (Toast.mTN.mWM != null && Toast.mTN.mView != null)"]
+        assert said(sample, toasts[1])? == ["leaking: This toast is done showing (Toast.mTN.mWM != null && Toast.mTN.mView == null)"]
+        assert said(sample, toasts[2])?.is_empty()
+    }
+}

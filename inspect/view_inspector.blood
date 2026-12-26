@@ -1,0 +1,146 @@
+namespace inspect
+
+const VIEW: str = "android.view.View"
+
+/// Inspects views, and the editors that belong to one.
+struct ViewInspector {
+    view: heap.Name
+    decor_view: heap.Name
+    parent: heap.FieldKey
+    context: heap.FieldKey
+    attach_info: heap.FieldKey
+    attach_count: heap.FieldKey
+    resource_id: heap.FieldKey
+    editor_view: heap.FieldKey
+    names: ResourceNames
+    /// Where the parents of each view end that was asked for. The views of a window share the way.
+    known_tops: Map<u32, ViewTop>
+    /// Why parents could not be followed.
+    failures: Vec<heap.HeapError>
+}
+
+/// Where the parents of a view end.
+@derive(Copy)
+priv enum ViewTop {
+    /// The last view, which can be the view itself, and its parent of another kind or `NONE`.
+    Root { view: u32, parent: u32 }
+    /// The index in `failures`.
+    Failure { index: u32 }
+}
+
+pub fn ViewInspector.new(mut heap: heap.Heap) -> ViewInspector needs { std.sys.Fs } fails { heap.HeapError } {
+    ViewInspector {
+        view: heap.name(VIEW)?
+        decor_view: heap.name("com.android.internal.policy.DecorView")?
+        parent: heap.key(VIEW, "mParent")?
+        context: heap.key(VIEW, "mContext")?
+        attach_info: heap.key(VIEW, "mAttachInfo")?
+        attach_count: heap.key(VIEW, "mWindowAttachCount")?
+        resource_id: heap.key(VIEW, "mID")?
+        editor_view: heap.key("android.widget.Editor", "mTextView")?
+        names: ResourceNames.new(mut heap)?
+        known_tops: Map.new()
+        failures: []
+    }
+}
+
+pub fn ViewInspector.add_view(mut views: ViewInspector, mut heap: heap.Heap, mut contexts: leaks.AndroidContexts, view: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let (root, root_parent) = views.top(mut heap, view)?
+    let has_parent_view = root != view
+    // Shark does not count the root view of a window as a part of it when it is asked for itself.
+    let is_in_window = root_parent != hprof.NONE || (has_parent_view && heap.has_name(heap.class_of(root)?, views.decor_view)?)
+    let attach_count = heap.need_int(view, views.attach_count)?
+    let is_detached = heap.need(view, views.attach_info)?.is_null()
+    let context = heap.need_instance(view, views.context)?
+
+    if contexts.leads_to_destroyed_activity(mut heap, context)? {
+        findings.leaking("View.mContext references a destroyed activity")?
+    } else if is_in_window && attach_count > 0 {
+        if is_detached {
+            findings.leaking("View detached yet still part of window view hierarchy")?
+        } else if has_parent_view && heap.need(root, views.attach_info)?.is_null() {
+            findings.leaking("View attached but root view ${heap.class_name_of(root)?} detached (attach disorder)")?
+        } else {
+            findings.not_leaking("View attached")?
+        }
+    }
+
+    findings.label(if is_in_window { "View is part of a window view hierarchy" } else { "View not part of a window view hierarchy" })?
+    findings.label(if is_detached { "View.mAttachInfo is null (view detached)" } else { "View.mAttachInfo is not null (view attached)" })?
+    if views.names.are_known(mut heap)? {
+        let id = heap.need_int(view, views.resource_id)?
+        if id != -1 {
+            findings.label("View.mID = R.id.${views.names.of(mut heap, id)? ?? "null"}")?
+        }
+    }
+    findings.label("View.mWindowAttachCount = $attach_count")?
+}
+
+/// Says about an editor what holds for the view that it edits.
+pub fn ViewInspector.add_editor(mut views: ViewInspector, mut heap: heap.Heap, mut contexts: leaks.AndroidContexts, editor: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(field) = heap.get(editor, views.editor_view)? else { return }
+    if field.is_null() {
+        return
+    }
+    let .Some(view) = heap.target(field)? else { fail heap.wrong_field(editor, views.editor_view, "a reference") }
+    if !(heap.index.objects.kind(view) is .Instance) || !heap.is_instance_of(view, views.view)? {
+        return
+    }
+    let of_view = FindingsDraft.new(heap.id(view))
+    views.add_view(mut heap, mut contexts, view, mut of_view)?
+    findings.add_from((move of_view).finish(), "Editor#mTextView: ")?
+}
+
+/// The last view on the way over the parents, and its parent of another kind or `NONE`.
+priv fn ViewInspector.top(mut views: ViewInspector, mut heap: heap.Heap, view: u32) -> (u32, u32) needs { std.sys.Fs } fails { heap.HeapError } {
+    if !views.known_tops.contains(view) {
+        views.follow_parents(mut heap, view)
+    }
+    match views.known_tops.get_cloned(view) {
+        .Some(.Root { view: root, parent }) => (root, parent)
+        .Some(.Failure(index)) => fail views.failures[index.to_u64()].clone()
+        .None => fail .ViewLoop(heap.id(view))
+    }
+}
+
+/// Finds the top for a view and for all its parents.
+priv fn ViewInspector.follow_parents(mut views: ViewInspector, mut heap: heap.Heap, view: u32) needs { std.sys.Fs } {
+    let walked: Vec<u32> = []
+    let current = view
+    let failure = views.failures.len().to_u32()
+    let top = ViewTop.Failure(failure)
+    while true {
+        if views.known_tops.get_cloned(current) is .Some(known) {
+            top = known
+            if known is .Failure(index) && index == failure {
+                views.failures.push(.ViewLoop(heap.id(current)))
+            }
+            break
+        }
+        // Stays when the way leads back here.
+        views.known_tops.insert(current, .Failure(failure))
+        walked.push(current)
+        match try views.parent_of(mut heap, current) {
+            .Ok((parent, is_view)) => {
+                if !is_view {
+                    top = .Root { view: current, parent }
+                    break
+                }
+                current = parent
+            }
+            .Err(why) => {
+                views.failures.push(why.clone())
+                break
+            }
+        }
+    }
+    for passed in walked {
+        views.known_tops.insert(passed, top)
+    }
+}
+
+/// The parent of a view or `NONE`, and whether it is a view.
+priv fn ViewInspector.parent_of(views: ViewInspector, mut heap: heap.Heap, view: u32) -> (u32, bool) needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(parent) = heap.target_instance(heap.need(view, views.parent)?)? else { return (hprof.NONE, false) }
+    (parent, heap.is_instance_of(parent, views.view)?)
+}

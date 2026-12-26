@@ -1,0 +1,109 @@
+namespace inspect
+
+/// Tells what an anonymous class such as `p.Main$1` extends or implements.
+///
+/// For one that only implements an interface, Shark asks the JVM in which it runs, which does not
+/// know the classes of the app. Here the answer comes from the heap dump: newer Android versions write
+/// the hidden fields of a class into it, and one of them lists all interfaces.
+struct AnonymousClasses {
+    object: heap.Name
+    known: Vec<AnonymousClass>
+}
+
+@derive(Copy)
+priv enum AnonymousClass {
+    NotAskedYet
+    /// The class has a name of its own, or the heap dump does not tell.
+    NothingToSay
+    Extends { class: u32 }
+    Implements { interface: u32 }
+}
+
+/// Android's table of interfaces, where the methods of each follow it.
+const INTERFACES_FIELD: str = "$$class$$ifTable"
+
+/// Real classes have a few interfaces. This keeps damaged dumps from taking long.
+const MAX_INTERFACES: u64 = 100
+
+pub fn AnonymousClasses.new(mut heap: heap.Heap) -> AnonymousClasses needs { std.sys.Fs } fails { heap.HeapError } {
+    AnonymousClasses {
+        object: heap.name("java.lang.Object")?
+        known: Vec.filled(heap.index.classes.len(), AnonymousClass.NotAskedYet)
+    }
+}
+
+/// The label for instances of the class, or `None` when there is nothing to say.
+pub fn AnonymousClasses.label(mut classes: AnonymousClasses, mut heap: heap.Heap, class: u32) -> Option<str> needs { std.sys.Fs } fails { heap.HeapError } {
+    if classes.known[class.to_u64()] is .NotAskedYet {
+        classes.known[class.to_u64()] = classes.find(mut heap, class)?
+    }
+    match classes.known[class.to_u64()] {
+        .NotAskedYet | .NothingToSay => .None
+        .Extends(parent) => .Some("Anonymous subclass of ${heap.class_name(parent)?}")
+        .Implements(interface) => .Some("Anonymous class implementing ${heap.class_name(interface)?}")
+    }
+}
+
+priv fn AnonymousClasses.find(classes: AnonymousClasses, mut heap: heap.Heap, class: u32) -> AnonymousClass needs { std.sys.Fs } fails { heap.HeapError } {
+    if !is_anonymous(heap.class_name(class)?) {
+        return .NothingToSay
+    }
+    let .Some(parent) = heap.parent(class)? else { fail .NoParent(heap.index.classes.id(class)) }
+    if !heap.has_name(parent, classes.object)? {
+        return .Extends(parent)
+    }
+    let .Some(interfaces) = interfaces_of(mut heap, class)? else { return .NothingToSay }
+    if interfaces.is_empty() {
+        return .Extends(parent)
+    }
+    // Android puts the parents of an interface in front of it. So the first one that the class names
+    // is the last one that has all those before it as its parents.
+    let end = interfaces.len()
+    while end > 0 {
+        let parents = interfaces_of(mut heap, interfaces[end - 1])? ?? []
+        if parents == interfaces.view_of()[..end - 1].to_vec() {
+            return .Implements(interfaces[end - 1])
+        }
+        end -= 1
+    }
+    .NothingToSay
+}
+
+/// All interfaces of a class, or `None` when the heap dump does not tell them. Shark does not read
+/// them, so whatever is wrong with them is no error.
+priv fn interfaces_of(mut heap: heap.Heap, class: u32) -> Option<Vec<u32>> needs { std.sys.Fs } fails { heap.HeapError } {
+    for field in heap.index.classes.statics(class) {
+        if field.name == hprof.NONE {
+            return .None
+        }
+    }
+    let .Some(field) = heap.static_value(class, INTERFACES_FIELD)? else { return .None }
+    let .Some(id) = field.as_id() else { return .None }
+    let .Some(object) = heap.index.objects.find(id) else { return .None }
+    let .Some(table) = heap.array(object)? else { return .None }
+    if table.len > 2 * MAX_INTERFACES || !(table.element_type is .Reference) {
+        return .None
+    }
+    let interfaces: Vec<u32> = []
+    for i in 0..(table.len + 1) / 2 {
+        let .Some(interface_id) = heap.element(table, 2 * i)?.as_id() else { return .None }
+        let .Some(interface) = heap.index.classes.find(interface_id) else { return .None }
+        if heap.index.classes.name(interface).is_none() {
+            return .None
+        }
+        interfaces.push(interface)
+    }
+    .Some(interfaces)
+}
+
+/// Whether the name ends with a dollar sign and digits, on a single line.
+priv fn is_anonymous(name: str) -> bool {
+    let digits_at = name.len()
+    while digits_at > 0 && name.byte(digits_at - 1) >= '0' && name.byte(digits_at - 1) <= '9' {
+        digits_at -= 1
+    }
+    if digits_at == name.len() || digits_at < 2 || name.byte(digits_at - 1) != '$' {
+        return false
+    }
+    !["\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"].any { line_end => name.contains(line_end) }
+}

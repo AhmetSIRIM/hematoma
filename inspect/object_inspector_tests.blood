@@ -1,0 +1,152 @@
+namespace inspect
+
+test "classes, class loaders and the input method manager are never leaking" {
+    let sample = heap.SampleHeap.new(4)
+    let class = sample.class("java.lang.ClassLoader", OBJECT, [])
+    let _ = sample.class("p.Loader", "java.lang.ClassLoader", [])
+    let _ = sample.class("android.view.inputmethod.InputMethodManager", OBJECT, [])
+    let loader = sample.instance("p.Loader", [])
+    let manager = sample.instance("android.view.inputmethod.InputMethodManager", [])
+    provide { std.sys.MemFs } {
+        assert said(sample, class)? == ["not leaking: a class is never leaking"]
+        assert said(sample, loader)? == ["not leaking: A ClassLoader is never leaking"]
+        assert said(sample, manager)? == ["not leaking: InputMethodManager is a singleton"]
+    }
+}
+
+test "nothing is said about other objects" {
+    let sample = heap.SampleHeap.new(8)
+    let plain = sample.instance(OBJECT, [])
+    let text = sample.string("a")
+    let array = sample.object_array(OBJECT, [plain])
+    let bytes = sample.primitive_array(INT, 0, [])
+    provide { std.sys.MemFs } {
+        for id in [plain, text, array, bytes] {
+            assert said(sample, id)?.is_empty()
+        }
+    }
+}
+
+test "a stub of a binder comes with an explanation" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("android.os.Binder", OBJECT, [])
+    let _ = sample.class("p.Sync$$Stub", "android.os.Binder", [])
+    let stub = sample.instance("p.Sync$$Stub", [])
+    provide { std.sys.MemFs } {
+        let lines = said(sample, stub)?
+        assert lines.len() == 1
+        assert lines[0].starts_with("Sync$$Stub is a binder stub. Binder stubs will often be retained long after")
+    }
+}
+
+test "LeakCanary's references say why and for how long an object was watched" {
+    for id_size in [4u64, 8] {
+        let sample = heap.SampleHeap.new(id_size)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+        let _ = sample.class_with_statics("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [
+            ("key", REFERENCE), ("description", REFERENCE), ("watchUptimeMillis", LONG), ("retainedUptimeMillis", LONG)
+        ], [("heapDumpUptimeMillis", LONG, 9000)])
+        let watched = sample.object_array(OBJECT, [])
+        let key = sample.string("k-1")
+        let why = sample.string("p.Main was destroyed")
+        let nothing = sample.string("")
+        let _ = sample.instance("leakcanary.KeyedWeakReference", [
+            ("referent", watched), ("key", key), ("description", why), ("watchUptimeMillis", 1000), ("retainedUptimeMillis", 6000)
+        ])
+        let _ = sample.instance("leakcanary.KeyedWeakReference", [
+            ("referent", watched), ("key", key), ("description", nothing), ("watchUptimeMillis", 2000), ("retainedUptimeMillis", 0xffff_ffff_ffff_ffff)
+        ])
+        provide { std.sys.MemFs } {
+            assert said(sample, watched)? == [
+                "key = k-1"
+                "watchDurationMillis = 8000"
+                "retainedDurationMillis = 3000"
+                "watchDurationMillis = 7000"
+                "retainedDurationMillis = -1"
+                "leaking: ObjectWatcher was watching this because p.Main was destroyed"
+                "leaking: ObjectWatcher was watching this"
+            ]
+        }
+    }
+}
+
+test "an anonymous class is named after what it extends or implements" {
+    let sample = heap.SampleHeap.new(8)
+    let none = sample.object_array(OBJECT, [])
+    let table = "$$class$$ifTable"
+    let parent = sample.class_with_statics("p.Parent", OBJECT, [], [(table.clone(), REFERENCE, none)])
+    let of_child = sample.object_array(OBJECT, [parent, 0])
+    let child = sample.class_with_statics("p.Child", OBJECT, [], [(table.clone(), REFERENCE, of_child)])
+    let both = sample.object_array(OBJECT, [parent, 0, child, 0])
+    let _ = sample.class("p.Main$$1", "p.Parent", [])
+    let _ = sample.class("p.Main$$2", OBJECT, [])
+    let _ = sample.class_with_statics("p.Main$$3", OBJECT, [], [(table.clone(), REFERENCE, both)])
+    let _ = sample.class_with_statics("p.Main$$4", OBJECT, [], [(table.clone(), REFERENCE, none)])
+    let _ = sample.class("p.Main$$Inner", "p.Parent", [])
+    let expected: Vec<(str, Vec<str>)> = [
+        ("p.Main$$1", ["Anonymous subclass of p.Parent"])
+        // This heap dump does not tell which interface it is.
+        ("p.Main$$2", [])
+        ("p.Main$$3", ["Anonymous class implementing p.Child"])
+        ("p.Main$$4", ["Anonymous subclass of java.lang.Object"])
+        ("p.Main$$Inner", [])
+    ]
+    for (class, lines) in expected {
+        let object = sample.instance(class, [])
+        provide { std.sys.MemFs } {
+            assert said(sample, object)? == lines
+        }
+    }
+}
+
+test "a damaged table of interfaces says nothing" {
+    let sample = heap.SampleHeap.new(4)
+    let other = sample.instance(OBJECT, [])
+    let odd = sample.object_array(OBJECT, [other, 0])
+    let table = "$$class$$ifTable"
+    let classes = [
+        sample.class_with_statics("p.Main$$1", OBJECT, [], [(table.clone(), REFERENCE, odd)])
+        sample.class_with_statics("p.Main$$2", OBJECT, [], [(table.clone(), REFERENCE, other)])
+        sample.class_with_statics("p.Main$$3", OBJECT, [], [(table.clone(), INT, 7)])
+    ]
+    assert classes.len() == 3
+    for class in ["p.Main$$1", "p.Main$$2", "p.Main$$3"] {
+        let object = sample.instance(class, [])
+        provide { std.sys.MemFs } {
+            assert said(sample, object)?.is_empty()
+        }
+    }
+}
+
+test "a class with a gap above it fails for its instances only" {
+    let sample = heap.SampleHeap.new(4)
+    let name = sample.text("p.Lost")
+    let class = sample.next_id()
+    sample.dump.class_name(class, name)
+    sample.dump.open_segment(0x1c)
+    sample.dump.plain_class(class, 0x9990)
+    let lost = sample.next_id()
+    sample.dump.instance(lost, class, [])
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        assert said(sample, class)? == ["not leaking: a class is never leaking"]
+    }
+    assert failure(sample, lost)?.contains("the parent of class")
+}
+
+test "more text about one object than fits in memory is refused" {
+    let findings = FindingsDraft.new(0x1230)
+    let text = "x".repeat(MAX_TEXT_LEN / 4)
+    for _ in 0..4 {
+        findings.label(text.clone())?
+    }
+    assert (try findings.leaking("y")).is_err()
+}
+
+test "a text that comes twice is listed once" {
+    let findings = FindingsDraft.new(1)
+    for text in ["b", "a", "b", "c", "a"] {
+        findings.label(text.clone())?
+    }
+    assert (move findings).finish().labels == ["b", "a", "c"]
+}

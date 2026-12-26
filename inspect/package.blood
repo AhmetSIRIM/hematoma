@@ -1,0 +1,6 @@
+/// Says about single objects and the whole heap dump what a leak report prints next to them.
+Package {
+    name: "inspect"
+    caps: [.Fs]
+    deps: [Dep { name: "heap", caps: [.Fs] }, Dep { name: "hprof", caps: [.Fs] }, Dep { name: "leaks", caps: [.Fs] }]
+}

@@ -1,0 +1,89 @@
+namespace inspect
+
+const LAYOUT: str = "android.view.WindowManager$$LayoutParams"
+
+/// The type of the window of a toast.
+const TOAST_WINDOW_TYPE: i32 = 2005
+
+/// Inspects windows and what is shown in them.
+@derive(Copy)
+struct WindowInspector {
+    dialog_view: heap.FieldKey
+    root_view: heap.FieldKey
+    root_context: heap.FieldKey
+    root_layout: heap.FieldKey
+    layout_title: heap.FieldKey
+    layout_type: heap.FieldKey
+    window_destroyed: heap.FieldKey
+    toast_window: heap.FieldKey
+    toast_manager: heap.FieldKey
+    toast_view: heap.FieldKey
+}
+
+pub fn WindowInspector.new(mut heap: heap.Heap) -> WindowInspector needs { std.sys.Fs } fails { heap.HeapError } {
+    WindowInspector {
+        dialog_view: heap.key("android.app.Dialog", "mDecor")?
+        root_view: heap.key("android.view.ViewRootImpl", "mView")?
+        root_context: heap.key("android.view.ViewRootImpl", "mContext")?
+        root_layout: heap.key("android.view.ViewRootImpl", "mWindowAttributes")?
+        layout_title: heap.key(LAYOUT, "mTitle")?
+        layout_type: heap.key(LAYOUT, "type")?
+        window_destroyed: heap.key("android.view.Window", "mDestroyed")?
+        toast_window: heap.key("android.widget.Toast", "mTN")?
+        toast_manager: heap.key("android.widget.Toast$$TN", "mWM")?
+        toast_view: heap.key("android.widget.Toast$$TN", "mView")?
+    }
+}
+
+pub fn WindowInspector.add_dialog(windows: WindowInspector, mut heap: heap.Heap, dialog: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let is_hidden = heap.need(dialog, windows.dialog_view)?.is_null()
+    findings.label(if is_hidden { "Dialog#mDecor is null" } else { "Dialog#mDecor is not null" })?
+}
+
+pub fn WindowInspector.add_view_root(windows: WindowInspector, mut heap: heap.Heap, mut contexts: leaks.AndroidContexts, root: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    if heap.need(root, windows.root_view)?.is_null() {
+        findings.leaking("ViewRootImpl#mView is null")?
+    } else {
+        // The context is not there in old Android versions.
+        if heap.get(root, windows.root_context)?.is_some() {
+            let context = heap.need_instance(root, windows.root_context)?
+            if contexts.leads_to_destroyed_activity(mut heap, context)? {
+                findings.leaking("ViewRootImpl.mContext references a destroyed activity, did you forget to cancel toasts or dismiss dialogs?")?
+            }
+        }
+        findings.label("ViewRootImpl#mView is not null")?
+    }
+    let layout = heap.need_instance(root, windows.root_layout)?
+    if heap.need(layout, windows.layout_title)?.as_id().is_none() {
+        findings.label("mWindowAttributes.mTitle is null")?
+    } else {
+        // The title can also be a text with styles, for which Shark fails.
+        let title = heap.need_instance(layout, windows.layout_title)?
+        let .Some(text) = heap.text_of(title)? else { fail heap.wrong_field(layout, windows.layout_title, "a string") }
+        findings.label("mWindowAttributes.mTitle = \"${heap.read_text(text)?}\"")?
+    }
+    let window_type = heap.need_int(layout, windows.layout_type)?
+    findings.label("mWindowAttributes.type = $window_type${if window_type == TOAST_WINDOW_TYPE { " (Toast)" } else { "" }}")?
+}
+
+pub fn WindowInspector.add_window(windows: WindowInspector, mut heap: heap.Heap, window: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    if heap.need_bool(window, windows.window_destroyed)? {
+        findings.leaking("Window#mDestroyed is true")?
+    } else {
+        // No reason: only the window of an activity is ever marked as destroyed.
+        findings.label("Window#mDestroyed is false")?
+    }
+}
+
+pub fn WindowInspector.add_toast(windows: WindowInspector, mut heap: heap.Heap, toast: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    // The manager is set when the toast is shown and stays. The view goes when it is hidden.
+    let window = heap.need_instance(toast, windows.toast_window)?
+    if heap.need(window, windows.toast_manager)?.as_id().is_none() {
+        return
+    }
+    if heap.need(window, windows.toast_view)?.is_null() {
+        findings.leaking("This toast is done showing (Toast.mTN.mWM != null && Toast.mTN.mView == null)")?
+    } else {
+        findings.not_leaking("This toast is showing (Toast.mTN.mWM != null && Toast.mTN.mView != null)")?
+    }
+}
