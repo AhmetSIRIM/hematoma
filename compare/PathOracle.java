@@ -3,6 +3,7 @@
 import androidx.collection.LongLongMap;
 import androidx.collection.MutableLongSet;
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -74,7 +75,8 @@ public class PathOracle {
           new File(args[next]), null, HprofIndex.Companion.defaultIndexedGcRootTags())) {
         new PathOracle(graph, out).print(withVisits, every, anyBuild);
         System.out.print(out);
-      } catch (RuntimeException e) {
+      } catch (RuntimeException | IOException | StackOverflowError e) {
+        // A string that contains itself makes Shark run out of stack.
         System.out.println("Failed");
         System.err.println(args[next] + ": " + e.toString().lines().findFirst().orElse(""));
       }
