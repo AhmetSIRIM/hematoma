@@ -2,24 +2,33 @@ namespace paths
 
 /// Knows the arrays of wrapped values, such as `Integer[]`. Shark does not follow their elements.
 pub struct WrapperArrays {
-    /// For the number of the name of a class. `None` when not known yet. Many classes can share a
-    /// long name.
+    /// `None` when not known yet.
+    by_class: Vec<Option<bool>>
+    /// For the number of the name of a class, because many classes can share a long name.
     by_name: Vec<Option<bool>>
 }
 
 pub fn WrapperArrays.new(heap: heap.Heap) -> WrapperArrays {
-    WrapperArrays { by_name: Vec.filled(heap.index.texts.len(), Option<bool>.None) }
+    WrapperArrays {
+        by_class: Vec.filled(heap.index.classes.len(), Option<bool>.None)
+        by_name: Vec.filled(heap.index.texts.len(), Option<bool>.None)
+    }
 }
 
 /// Whether the class is one of these arrays.
 @inline
 pub fn WrapperArrays.include(mut arrays: WrapperArrays, mut heap: heap.Heap, class: u32) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
+    if arrays.by_class[class.to_u64()] is .Some(known) { known } else { arrays.look_at(mut heap, class)? }
+}
+
+@inline(never)
+priv fn WrapperArrays.look_at(mut arrays: WrapperArrays, mut heap: heap.Heap, class: u32) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
     let .Some(name) = heap.index.classes.name(class) else { fail .NoName(heap.index.classes.id(class)) }
-    if arrays.by_name[name.to_u64()] is .Some(known) {
-        return known
+    if arrays.by_name[name.to_u64()].is_none() {
+        arrays.by_name[name.to_u64()] = .Some(is_wrapper_array(heap.class_name(class)?))
     }
-    let answer = is_wrapper_array(heap.class_name(class)?)
-    arrays.by_name[name.to_u64()] = .Some(answer)
+    let answer = arrays.by_name[name.to_u64()] ?? false
+    arrays.by_class[class.to_u64()] = .Some(answer)
     answer
 }
 
