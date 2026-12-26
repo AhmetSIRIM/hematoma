@@ -76,6 +76,10 @@ test "destroyed activities and contexts that lead to them are leaking" {
         let through_wrapped = sample.instance(DECOR_CONTEXT, [("mBase", base), ("mPhoneWindow", wrapped)])
         // The base is an application, so the wrapper in the window is not followed.
         let _ = sample.instance(DECOR_CONTEXT, [("mBase", app), ("mPhoneWindow", wrapped)])
+        // The same with a service. It is alive, so that it does not count itself.
+        let service = sample.instance("p.Sync", [])
+        let _ = sample.instance(DECOR_CONTEXT, [("mBase", service), ("mPhoneWindow", wrapped)])
+        add_services(mut sample, [0, service])
         provide { std.sys.MemFs } {
             assert leaking_ids(sample)? == [dead, inner, outer, of_dead, through_window, through_wrapped]
         }
@@ -282,6 +286,19 @@ test "objects that LeakCanary waits for are leaking" {
             assert references[0].description.is_some() && references[1].description.is_none()
             assert !references[2].is_retained()
         }
+    }
+}
+
+test "a watched object is leaking without a look at the rules" {
+    let sample = android_sample(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class(LEGACY_CLASS, "java.lang.ref.Reference", [("key", REFERENCE), ("name", REFERENCE)])
+    let key = sample.string("key")
+    // The rule for this class would fail, because the outer context is null.
+    let watched = sample.instance("android.app.ContextImpl", [])
+    let _ = sample.instance(LEGACY_CLASS, [("referent", watched), ("key", key)])
+    provide { std.sys.MemFs } {
+        assert leaking_ids(sample)? == [watched]
     }
 }
 

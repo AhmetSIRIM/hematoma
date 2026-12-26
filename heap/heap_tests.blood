@@ -6,7 +6,8 @@ test "a field is found by the class that declares it" {
         let _ = sample.class("p.Base", "java.lang.Object", [("small", BYTE), ("flag", BOOLEAN), ("size", INT)])
         let _ = sample.class("p.Derived", "p.Base", [("flag", BOOLEAN), ("next", REFERENCE), ("time", LONG)])
         let base = sample.instance("p.Base", [("flag", 1), ("size", 0xffff_fffe)])
-        let derived = sample.instance("p.Derived", [("next", base), ("time", 0xffff_ffff_ffff_fffd), ("size", 7)])
+        let hidden = sample.instance("p.Derived", [("p.Base.flag", 1)])
+        let derived = sample.instance("p.Derived", [("p.Derived.flag", 1), ("next", base), ("time", 0xffff_ffff_ffff_fffd), ("size", 7)])
         provide { std.sys.MemFs } {
             sample.save("a.hprof")?
             let heap = Heap.open("a.hprof")?
@@ -23,8 +24,11 @@ test "a field is found by the class that declares it" {
             assert heap.need_int(of_derived, size)? == 7
             assert heap.need_long(of_derived, time)? == -3
             assert heap.need_instance(of_derived, next)? == of_base
-            // The field with the same name in the class below does not hide it.
-            assert !heap.is_true(of_derived, flag)?
+            // The field with the same name in the class below neither hides it nor stands for it.
+            let own_flag = heap.key("p.Derived", "flag")?
+            let of_hidden = heap.index.objects.find(hidden) ?? hprof.NONE
+            assert !heap.need_bool(of_derived, flag)? && heap.need_bool(of_derived, own_flag)?
+            assert heap.need_bool(of_hidden, flag)? && !heap.need_bool(of_hidden, own_flag)?
             assert heap.is_true(of_base, flag)?
             assert heap.get(of_base, time)?.is_none()
             let unknown = heap.key("p.Base", "unknown")?
@@ -254,7 +258,15 @@ test "many classes at the end of a long chain are looked up in little time" {
     }
     sample.dump.open_segment(0x1c)
     for i in 0..30_000u64 {
-        sample.dump.plain_class(0x200_000 + i, last)
+        // Every other thousand of them has a field of its own in front of the inherited ones.
+        let own_count = (i / 1024) % 2
+        sample.dump.class_start(0x200_000 + i, last, 8)
+        sample.dump.bytes.push_u16_be(0)
+        sample.dump.bytes.push_u16_be(own_count.to_u16())
+        if own_count == 1 {
+            sample.dump.id(801)
+            sample.dump.bytes.push_byte(LONG)
+        }
     }
     sample.dump.close_segment()
     provide { std.sys.MemFs } {
@@ -267,7 +279,8 @@ test "many classes at the end of a long chain are looked up in little time" {
         let string = heap.name("java.lang.String")?
         for i in 0..30_000u64 {
             let class = heap.index.classes.find(0x200_000 + i) ?? hprof.NONE
-            assert heap.place(class, size)?.is_some()
+            let .Some(place) = heap.place(class, size)? else { fail std.NotFound {} }
+            assert place.offset.to_u64() == 8 * ((i / 1024) % 2)
             assert heap.place(class, gone)?.is_none()
             assert heap.is_a(class, name)?
             assert !heap.is_a(class, string)?
