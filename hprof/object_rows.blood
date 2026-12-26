@@ -37,7 +37,7 @@ priv fn Row.key(row: Row, order: RowOrder) -> u64 {
 }
 
 @inline
-fn ObjectRows.key(rows: ObjectRows, i: u64, order: RowOrder) -> u64 {
+priv fn ObjectRows.key(rows: ObjectRows, i: u64, order: RowOrder) -> u64 {
     match order {
         .Id => rows.ids.key_at(i)
         .Kind => rows.at(i).key(order)
