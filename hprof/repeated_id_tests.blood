@@ -1,5 +1,6 @@
 namespace hprof
 
+@derive(Copy)
 struct SampleObject { id: u64, kind: ObjectKind, at: u64 }
 
 /// Finds an id the way Shark does: it searches the objects of one kind after the other, each
