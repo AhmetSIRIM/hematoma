@@ -33,13 +33,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 2
     }
     for file in files {
-        let text = try { path_text(file, with_visits, every, any_build)? } catch {
-            e => {
-                std.sys.Stdio.eprintln("$file: $e")
-                "Failed\n"
-            }
-        }
-        try { std.sys.Stdio.write_out("Heap dump: ${std.path.file_name(file) ?? file}\n$text")? } catch {
+        try { print_file(file, with_visits, every, any_build)? } catch {
             std.sys.IoError { kind, .. } => {
                 std.sys.Stdio.eprintln("cannot write: $kind")
                 return 1
@@ -49,31 +43,67 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     0
 }
 
-priv fn path_text(path: str, with_visits: bool, every: u64, any_build: bool) -> str needs { std.sys.Fs } fails { heap.HeapError } {
-    let dump = heap.Heap.open(path)?
-    defer heap.Heap.close(move dump)
+/// What there is to print about a heap dump.
+priv struct FoundPaths {
+    paths: paths.LeakPaths
+    /// For each step.
+    sizes: Vec<paths.RetainedSize>
+}
+
+priv fn print_file(file: str, with_visits: bool, every: u64, any_build: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Heap dump: ${std.path.file_name(file) ?? file}\n")?
+    try {
+        let dump = heap.Heap.open(file)?
+        defer heap.Heap.close(move dump)
+        let found = find_paths(mut dump, every, any_build)?
+        if with_visits {
+            print_visits(dump, found.paths.tree)?
+        }
+        print_paths(mut dump, found)?
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        why => {
+            std.sys.Stdio.eprintln("$file: $why")
+            std.sys.Stdio.write_out("Failed\n")?
+        }
+    }
+}
+
+priv fn find_paths(mut dump: heap.Heap, every: u64, any_build: bool) -> FoundPaths needs { std.sys.Fs } fails { heap.HeapError } {
     let leaking = if every > 0 { each_nth(dump.index.objects, every) } else { leaks.find_leaking_objects(mut dump)? }
-    let found = paths.find_leak_paths(mut dump, leaking, build_of(mut dump, any_build)?)?
+    let paths = paths.find_leak_paths(mut dump, leaking, build_of(mut dump, any_build)?)?
+    let sizes = paths.retained_sizes(mut dump, [step.object for step in paths.steps])?
+    let found = FoundPaths { paths, sizes }
+    // A step can still fail when it is named, and then nothing else is printed.
+    for i in 0..found.sizes.len() {
+        let _ = step_text(mut dump, found, i)?
+    }
+    found
+}
+
+priv fn print_visits(dump: heap.Heap, tree: paths.DominatorTree) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let text = ""
-    if with_visits {
-        for number in 1..found.tree.objects.len() {
-            let below = found.tree.dominators[number]
-            let dominator = if below == 0 { 0i64 } else { dump.signed_id(found.tree.objects[below.to_u64()]) }
-            text.push("visit @${dump.signed_id(found.tree.objects[number])} below @$dominator\n")
+    for number in 1..tree.objects.len() {
+        let below = tree.dominators[number]
+        let dominator = if below == 0 { 0i64 } else { dump.signed_id(tree.objects[below.to_u64()]) }
+        text.push("visit @${dump.signed_id(tree.objects[number])} below @$dominator\n")
+    }
+    std.sys.Stdio.write_out(text)?
+}
+
+/// Writes step by step, because many paths can share a long name.
+priv fn print_paths(mut dump: heap.Heap, found: FoundPaths) needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
+    std.sys.Stdio.write_out("Paths: ${found.paths.ends.len()}\n")?
+    for end in found.paths.ends {
+        for step in found.paths.steps_of(end) {
+            std.sys.Stdio.write_out(step_text(mut dump, found, step.to_u64())?)?
         }
     }
-    let sizes = found.retained_sizes(mut dump, [step.object for step in found.steps])?
-    text.push("Paths: ${found.ends.len()}\n")
-    for end in found.ends {
-        for step in found.steps_of(end) {
-            text.push(step_text(mut dump, found, step.to_u64(), sizes[step.to_u64()])?)
-        }
-    }
-    text.push("Unreachable objects: ${found.unreachable.len()}\n")
-    for object in found.unreachable {
+    let text = "Unreachable objects: ${found.paths.unreachable.len()}\n"
+    for object in found.paths.unreachable {
         text.push("@${dump.signed_id(object)}\n")
     }
-    text
+    std.sys.Stdio.write_out(text)?
 }
 
 /// With `any_build`, a heap dump that does not come from Android counts as one of SDK 0.
@@ -107,10 +137,11 @@ priv fn each_nth(objects: hprof.ObjectTable, every: u64) -> Vec<u32> {
     chosen
 }
 
-priv fn step_text(mut dump: heap.Heap, found: paths.LeakPaths, i: u64, size: paths.RetainedSize) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+priv fn step_text(mut dump: heap.Heap, found: FoundPaths, i: u64) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let size = found.sizes[i]
     let text = ""
     let known = Option<u32>.None
-    match found.steps[i].link {
+    match found.paths.steps[i].link {
         .Root { root, library_leak } => {
             text.push("Root ${root.kind.name()}")
             known = library_leak
@@ -126,9 +157,9 @@ priv fn step_text(mut dump: heap.Heap, found: paths.LeakPaths, i: u64, size: pat
             known = reference.library_leak
         }
     }
-    text.push(" to @${dump.signed_id(found.steps[i].object)}, ${size.bytes} bytes in ${size.count}")
+    text.push(" to @${dump.signed_id(found.paths.steps[i].object)}, ${size.bytes} bytes in ${size.count}")
     if known is .Some(place) {
-        let matcher = found.matchers.get_view(place.to_u64())
+        let matcher = found.paths.matchers.get_view(place.to_u64())
         if matcher is .Some(leak) && leak.effect is .LibraryLeak(description) {
             text.push(", known as ${leak.pattern}: $description")
         }
