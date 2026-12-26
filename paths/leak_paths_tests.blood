@@ -240,6 +240,24 @@ test "a class that extends a missing one matters once there are threads" {
     }
 }
 
+test "a parent without a name or a parent matters only for an instance that is reached" {
+    for (is_nameless, why) in [(true, "class 7777 or one of its fields has no name"), (false, "is not in the heap dump")] {
+        let sample = phone_sample(4)
+        lose_class(mut sample, "p.Gone")
+        if is_nameless {
+            sample.dump.open_segment(0x1c)
+            sample.dump.plain_class(0x7777, sample.class_id(OBJECT))
+            sample.dump.close_segment()
+        }
+        let _ = sample.class("p.Middle", "p.Gone", [])
+        let _ = sample.class("p.Orphan", "p.Middle", [("a", REFERENCE)])
+        hold(mut sample, item(mut sample))
+        assert failure(sample)? == ""
+        hold(mut sample, sample.instance("p.Orphan", []))
+        assert failure(sample)?.contains(why)
+    }
+}
+
 test "all static fields of a class that is reached must have a name" {
     let sample = phone_sample(4)
     lose_name(mut sample, "lost")
@@ -412,5 +430,15 @@ test "a known leak can depend on the build of the device" {
         let leak = item(mut sample)
         hold(mut sample, sample.instance(wrapper, [("mCallback", leak)]))
         assert path_from_holder(sample, leak)? == "it -> $wrapper.mCallback$mark"
+    }
+}
+
+test "only arrays of the very classes that wrap a value are left out" {
+    for (class, is_followed) in [("java.lang.Integer[]", false), ("java.lang.IntegerCache[]", true)] {
+        let sample = phone_sample(4)
+        let _ = sample.class(class, OBJECT, [])
+        let leak = item(mut sample)
+        hold(mut sample, sample.object_array(class, [leak]))
+        assert (path_from_holder(sample, leak)? != "unreachable") == is_followed
     }
 }

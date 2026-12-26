@@ -543,3 +543,16 @@ test "new activities need a class of entries with the right fields" {
         assert path_from_holder(sample, leak)? == expected
     }
 }
+
+test "a value whose weak key is a number has no key" {
+    for number in [0u64, 5] {
+        let sample = phone_sample(4)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", INT)])
+        let _ = sample.class(WEAK_ENTRY, "java.lang.ref.Reference", [("value", REFERENCE), ("next", REFERENCE), ("isNull", BOOLEAN)])
+        let _ = sample.class("java.util.WeakHashMap", OBJECT, [("elementData", REFERENCE)])
+        let leak = item(mut sample)
+        let entry = sample.instance(WEAK_ENTRY, [("referent", number), ("value", leak)])
+        hold(mut sample, sample.instance("java.util.WeakHashMap", [("elementData", sample.object_array(ARRAY, [entry]))]))
+        assert path_from_holder(sample, leak)? == "it -> java.util.WeakHashMap[null]"
+    }
+}
