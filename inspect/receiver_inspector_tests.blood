@@ -117,8 +117,10 @@ test "a context or a receiver without a name fails for every package with it" {
 test "an error about shared entries names the map at hand" {
     let sample = receiver_sample()
     let app = sample.instance("p.App", [])
-    // A context at the end, and one that leads to nothing.
-    let odd: Vec<Vec<u64>> = [[app], [app, 0]]
+    let no_context = sample.object_array(OBJECT, [])
+    let good = array_map(mut sample, [])
+    // A context at the end, one that leads to nothing, and something else in the place of a context.
+    let odd: Vec<Vec<u64>> = [[app], [app, 0], [no_context, good]]
     for entries in odd {
         let array = sample.object_array(OBJECT, entries)
         let maps = [sample.instance("android.util.ArrayMap", [("mArray", array)]) for _ in 0..2]
