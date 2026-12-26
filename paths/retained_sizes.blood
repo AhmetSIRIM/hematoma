@@ -1,0 +1,85 @@
+namespace paths
+
+/// What an object keeps in memory: itself and all objects that it dominates. The bytes wrap
+/// around at 32 bits like in Shark.
+@derive(Copy, Eq)
+pub struct RetainedSize {
+    pub bytes: i32
+    pub count: i32
+}
+
+/// The retained size of each of these objects, in the same order. The search must have found them,
+/// which it has for all objects on a path.
+pub fn LeakPaths.retained_sizes(paths: LeakPaths, mut heap: heap.Heap, objects: [u32]) -> Vec<RetainedSize> needs { std.sys.Fs } fails { heap.HeapError } {
+    paths.tree.retained_sizes(mut heap, objects)?
+}
+
+/// Adds up the objects right below each wanted one, and then the sums from the bottom to the top.
+pub fn DominatorTree.retained_sizes(tree: DominatorTree, mut heap: heap.Heap, objects: [u32]) -> Vec<RetainedSize> needs { std.sys.Fs } fails { heap.HeapError } {
+    // The numbers of the wanted objects in ascending order. The sum at 0 belongs to no object.
+    let wanted: Vec<u64> = [0]
+    for object in objects {
+        wanted.push(tree.number_of(object).to_u64())
+    }
+    wanted.sort_u64()
+    wanted.dedup()
+    let bytes = Vec.filled(wanted.len(), 0u32)
+    let counts = Vec.filled(wanted.len(), 0u32)
+
+    let owners = tree.nearest_above(wanted)
+    let sizes = ObjectSizes.new(mut heap)?
+    // The characters of strings in the upper half, with the owner of the string. They are read
+    // later in the order of the file.
+    let characters: Vec<u64> = []
+    for i in 0..heap.index.objects.len() {
+        let object = i.to_u32()
+        let owner = owners[tree.number_of(object).to_u64()].to_u64()
+        if owner != 0 {
+            bytes[owner] = bytes[owner].wrapping_add(sizes.shallow(mut heap, object)?)
+            counts[owner] += 1
+            if sizes.characters_of(mut heap, object)? is .Some(array) {
+                characters.push((array.to_u64() << 32) | owner)
+            }
+        }
+        if sizes.native(mut heap, object)? is .Some(native) {
+            let holder = owners[tree.number_of(native.object).to_u64()].to_u64()
+            bytes[holder] = bytes[holder].wrapping_add(native.bytes)
+        }
+    }
+    characters.sort_u64()
+    for key in characters {
+        let owner = key & 0xffff_ffff
+        bytes[owner] = bytes[owner].wrapping_add(own_bytes(mut heap, (key >> 32).to_u32())?)
+    }
+
+    // A dominator has a smaller number than what is below it, so its sum is complete in time.
+    for i in 1..wanted.len() {
+        let below = wanted.len() - i
+        let above = owners[tree.dominators[wanted[below]].to_u64()].to_u64()
+        bytes[above] = bytes[above].wrapping_add(bytes[below])
+        counts[above] += counts[below]
+    }
+    let retained: Vec<RetainedSize> = []
+    for object in objects {
+        let place = owners[tree.number_of(object).to_u64()].to_u64()
+        retained.push(RetainedSize { bytes: bytes[place].to_i32(), count: counts[place].to_i32() })
+    }
+    retained
+}
+
+/// For each number in the tree, the place in `wanted` of the nearest wanted object at or above it,
+/// or 0 when there is none.
+priv fn DominatorTree.nearest_above(tree: DominatorTree, wanted: [u64]) -> Vec<u32> {
+    let owners: Vec<u32> = Vec.with_capacity(tree.dominators.len())
+    owners.push(0)
+    let next: u64 = 1
+    for number in 1..tree.dominators.len() {
+        if next < wanted.len() && wanted[next] == number {
+            owners.push(next.to_u32())
+            next += 1
+        } else {
+            owners.push(owners[tree.dominators[number].to_u64()])
+        }
+    }
+    owners
+}
