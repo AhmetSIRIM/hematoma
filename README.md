@@ -48,3 +48,8 @@ The rest matters only for dumps that no known runtime writes:
 - A dump that names a class but holds none, or that has an instance of a class with the id 0, is read. Shark fails.
 - When two instances share an id, each is judged by its own fields. Shark can read the fields of the first twice.
 - In a desktop dump, a class name that mixes `/` and `.` is not taken for the Android class of that name.
+
+## License
+
+MIT, see `LICENSE`. The rules that tell when an object is leaking come from Shark, which is under the Apache License 2.0,
+see `licenses/shark.txt`.
