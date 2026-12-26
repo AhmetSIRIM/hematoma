@@ -1,0 +1,93 @@
+namespace hematoma
+
+const FULL_SUMMARY: str = """
+Classes: 2
+Instances: 2
+Object arrays: 1
+Primitive arrays: 2
+GC roots: 10
+  JniGlobal: 1
+  JniLocal: 1
+  JavaFrame: 1
+  NativeStack: 1
+  StickyClass: 2
+  ThreadBlock: 1
+  MonitorUsed: 1
+  ThreadObject: 1
+  JniMonitor: 1
+
+"""
+
+test "the summary counts objects and roots" {
+    for id_size in [4u64, 8] {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            std.sys.Fs.write("a.hprof", hprof.full_dump(id_size).bytes.into_vec())?
+            assert run(["summary", "a.hprof"]) == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.trim() == FULL_SUMMARY.trim()
+            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        }
+    }
+}
+
+test "wrong usage gives exit code 2" {
+    let calls: Vec<Vec<str>> = [[], ["summary"], ["a.hprof"], ["leaks", "a.hprof"], ["summary", "a.hprof", "b.hprof"]]
+    for args in calls {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            assert run(args) == 2
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+            assert std.sys.Stdio.Capture.stderr_text()? == "usage: hematoma summary <file.hprof>\n"
+        }
+    }
+}
+
+test "a missing or damaged file gives one line and exit code 1" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run(["summary", "none.hprof"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: none.hprof: cannot read: No such file or directory\n"
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("bad.hprof", hprof.SampleDump.new(3).bytes.into_vec())?
+        assert run(["summary", "bad.hprof"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+        assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: bad.hprof: damaged: ids of 3 bytes, expected 4 or 8\n"
+    }
+}
+
+test "a directory, a pipe and a file over 4 GiB are refused" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("hematoma")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("large.hprof")?
+        write_empty_file(path, hprof.MAX_FILE_LEN + 1)?
+        provide { std.sys.Stdio.Capture } {
+            assert run(["summary", path]) == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("too large: 4294967296 bytes")
+        }
+        // Nothing writes to this pipe, so a plain open would wait forever.
+        let pipe = folder.join("pipe.hprof")?
+        provide { std.sys.SystemProcess } {
+            make_pipe(pipe)?
+        }
+        provide { std.sys.Stdio.Capture } {
+            assert run(["summary", pipe]) == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("not a regular file")
+        }
+        provide { std.sys.Stdio.Capture } {
+            assert run(["summary", folder.path()]) == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("not a regular file")
+        }
+    }
+}
+
+/// Only the length is stored, so a long file takes no space on the disk.
+fn write_empty_file(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.truncate(file, len)?
+}
+
+fn make_pipe(path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("mkfifo")
+    std.sys.arg(mut command, path)
+    let _ = std.sys.Process.run(command)?
+}

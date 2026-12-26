@@ -1,0 +1,144 @@
+namespace hprof
+
+test "every object has its kind, class and place, with ids of both sizes" {
+    for id_size in [4u64, 8] {
+        let dump = full_dump(id_size)
+        let index = index_of(dump.bytes)?
+        let objects = index.objects
+        let classes = index.classes
+        assert index.header.is_android
+        assert index.header.id_size == id_size
+        assert objects.len() == 7
+        // Ids with the highest bit set come first.
+        let ids = [objects.id(i.to_u32()) for i in 0..objects.len()]
+        assert ids == [high_id(id_size), 0x100, 0x150, 0x200, 0x250, 0x251, 0x300]
+        for i in 0..objects.len() {
+            assert objects.find(ids[i]) == .Some(i.to_u32())
+        }
+        assert objects.find(0x999).is_none()
+        let kinds = [objects.kind(i.to_u32()) for i in 0..objects.len()]
+        assert kinds == [.ObjectArray, .Class, .Instance, .Class, .PrimitiveArray, .PrimitiveArray, .Instance]
+
+        assert classes.len() == 2
+        assert classes.find(0x100) == .Some(0)
+        assert classes.find(0x200) == .Some(1)
+        let of_objects = [objects.class(i.to_u32()) for i in 0..objects.len()]
+        assert of_objects == [.Some(1), .Some(0), .None, .Some(1), .None, .None, .Some(1)]
+        assert objects.element_type(4) == .Some(.Long)
+        assert objects.element_type(5) == .Some(.Byte)
+        assert objects.element_type(6).is_none()
+        for i in 0..objects.len() {
+            let at = objects.position(i.to_u32())
+            let bytes = dump.bytes.view_of()
+            let id = if id_size == 4 { std.bytes.load_u32_be(bytes, at).to_u64() } else { std.bytes.load_u64_be(bytes, at) }
+            assert id == ids[i]
+        }
+    }
+}
+
+test "a class has its name, parent, size, fields and static fields" {
+    for id_size in [4u64, 8] {
+        let bytes = full_dump(id_size).bytes
+        let index = index_of(bytes)?
+        let classes = index.classes
+        assert classes.id(1) == 0x200
+        assert classes.parent(1) == .Some(0)
+        assert classes.parent(0).is_none()
+        assert classes.instance_size(1) == 5
+        assert classes.name(1) == index.texts.find(2)
+        assert classes.name(0) == index.texts.find(1)
+        assert classes.fields(1).len() == 2
+        assert classes.fields(1)[0] == InstanceField { name: index.texts.find(3) ?? NONE, value_type: .Boolean }
+        // A field whose name is not in the dump.
+        assert classes.fields(1)[1] == InstanceField { name: NONE, value_type: .Int }
+        assert classes.statics(1).len() == 2
+        assert classes.statics(1)[0] == StaticField { bits: 0x300, name: index.texts.find(4) ?? NONE, value_type: .Reference }
+        assert classes.statics(1)[1] == StaticField { bits: 513, name: index.texts.find(5) ?? NONE, value_type: .Short }
+        assert classes.fields(0).is_empty() && classes.statics(0).is_empty()
+    }
+}
+
+test "a text is read from the file, and the last one with an id counts" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("sample.hprof", full_dump(4).bytes.into_vec())?
+        let file = HeapFile.open("sample.hprof")?
+        defer HeapFile.close(move file)
+        let texts = HeapIndex.read(mut file)?.texts
+        assert texts.len() == 5
+        assert texts.bytes(mut file, texts.find(1) ?? NONE)? == b"java.lang.Object"
+        assert texts.bytes(mut file, texts.find(3) ?? NONE)? == b"mDestroyed"
+        assert texts.find(6).is_none()
+    }
+}
+
+test "roots keep their kind and thread, system classes first" {
+    for id_size in [4u64, 8] {
+        let roots = index_of(full_dump(id_size).bytes)?.roots
+        let all = [roots.at(i) for i in 0..roots.len()]
+        assert all == [
+            GcRoot { id: 0x100, kind: .StickyClass, thread: 0 },
+            GcRoot { id: 0x200, kind: .StickyClass, thread: 0 },
+            GcRoot { id: 0x300, kind: .JniGlobal, thread: 0 },
+            GcRoot { id: 0x300, kind: .JniLocal, thread: 7 },
+            GcRoot { id: 0x300, kind: .JavaFrame, thread: 7 },
+            GcRoot { id: 0x300, kind: .NativeStack, thread: 7 },
+            GcRoot { id: 0x300, kind: .ThreadBlock, thread: 7 },
+            GcRoot { id: 0x300, kind: .MonitorUsed, thread: 0 },
+            GcRoot { id: 0x300, kind: .ThreadObject, thread: 7 },
+            GcRoot { id: 0x999, kind: .JniMonitor, thread: 0 },
+        ]
+    }
+}
+
+test "a dump much longer than one read is indexed in full" {
+    let count: u64 = 30_000
+    let dump = SampleDump.new(4)
+    dump.open_segment(0x1c)
+    dump.plain_class(1, 0)
+    for i in 0..count {
+        dump.instance((count - i) * 16, 1, b"some field values")
+    }
+    dump.primitive_array(2, 8, 600_000, Vec.filled(600_000, 7u8))
+    dump.object_array(3, 1, [16])
+    dump.close_segment()
+    dump.text(9, "the end")
+    let index = index_of(dump.bytes)?
+    assert index.objects.len() == count + 3
+    assert index.objects.count(.Instance) == count
+    assert index.texts.len() == 1
+    let bytes = dump.bytes.view_of()
+    for i in 0..index.objects.len() {
+        let object = i.to_u32()
+        let at = index.objects.position(object)
+        assert std.bytes.load_u32_be(bytes, at).to_u64() == index.objects.id(object)
+    }
+}
+
+test "a parent id of 0 means no parent, even when a class has the id 0" {
+    let dump = SampleDump.new(4)
+    dump.open_segment(0x1c)
+    dump.plain_class(0, 0)
+    dump.plain_class(5, 0)
+    dump.close_segment()
+    let classes = index_of(dump.bytes)?.classes
+    assert classes.len() == 2
+    assert classes.parent(classes.find(0) ?? NONE).is_none()
+    assert classes.parent(classes.find(5) ?? NONE).is_none()
+}
+
+test "the length of the end record is ignored, and what follows it is read" {
+    let dump = SampleDump.new(4)
+    dump.top_level(0x2c, 77_000)
+    dump.open_segment(0x1c)
+    dump.plain_class(5, 0)
+    dump.close_segment()
+    dump.top_level(0x2c, 0)
+    assert index_of(dump.bytes)?.classes.len() == 1
+    // Shark reads the body as the next record too, so a body that is not one is an error.
+    let damaged = SampleDump.new(4)
+    damaged.top_level(0x2c, 3)
+    for byte in b"abc" {
+        damaged.bytes.push_byte(byte)
+    }
+    assert !refusal_of(damaged.bytes)?.is_empty()
+}

@@ -1,0 +1,120 @@
+namespace hprof
+
+@derive(Copy)
+struct SampleObject { id: u64, kind: ObjectKind, at: u64 }
+
+/// Finds an id the way Shark does: it searches the objects of one kind after the other, each
+/// sorted by id, and stops at the first match it happens to look at.
+fn position_in_shark(objects: Vec<SampleObject>, id: u64) -> Option<u64> {
+    let kinds: Vec<ObjectKind> = [.Class, .Instance, .ObjectArray, .PrimitiveArray]
+    for kind in kinds {
+        let of_kind = [(o.id, o.at) for o in objects if o.kind == kind]
+        of_kind.sort_by { a, b => a.0.cmp(b.0) }
+        let low: i64 = 0
+        let high = of_kind.len().to_i64() - 1
+        while low <= high {
+            let middle = (low + high) / 2
+            let found = of_kind[middle.to_u64()]
+            if found.0 == id {
+                return .Some(found.1)
+            }
+            if found.0 < id { low = middle + 1 } else { high = middle - 1 }
+        }
+    }
+    .None
+}
+
+test "a repeated id finds the object that Shark finds" {
+    let rng = std.rand.seeded(5)
+    for id_size in [4u64, 8] {
+        for round in 0..400u64 {
+            let dump = SampleDump.new(id_size)
+            let objects: Vec<SampleObject> = []
+            dump.open_segment(0x1c)
+            for _ in 0..rng.below(40) {
+                let id = 1 + rng.below(1 + round % 12)
+                let at = dump.bytes.len() + 1
+                let kind: ObjectKind = match rng.below(4) {
+                    0 => .Class
+                    1 => .Instance
+                    2 => .ObjectArray
+                    _ => .PrimitiveArray
+                }
+                match kind {
+                    .Class => dump.plain_class(id, 0)
+                    .Instance => dump.instance(id, 1, b"")
+                    .ObjectArray => dump.object_array(id, 1, [])
+                    .PrimitiveArray => dump.primitive_array(id, 8, 0, b"")
+                }
+                objects.push(SampleObject { id, kind, at })
+            }
+            dump.close_segment()
+            let index = index_of(dump.bytes)?
+            for id in 0..14u64 {
+                let found = index.objects.find(id)
+                let expected = position_in_shark(objects, id)
+                assert found.is_some() == expected.is_some()
+                if found is .Some(object) {
+                    assert index.objects.position(object) == (expected ?? 0)
+                    // A class object and the class table agree on which class the id means.
+                    if index.objects.kind(object) == .Class {
+                        assert index.objects.class(object) == index.classes.find(id)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "objects with one id are listed by kind and then in the order of the file" {
+    let dump = SampleDump.new(4)
+    dump.open_segment(0x1c)
+    dump.primitive_array(6, 8, 0, b"")
+    dump.object_array(6, 5, [])
+    dump.instance(6, 5, b"one")
+    dump.plain_class(6, 0)
+    dump.instance(6, 5, b"two")
+    dump.class_start(6, 0, 77)
+    dump.bytes.push_u32_be(0)
+    dump.plain_class(5, 0)
+    dump.close_segment()
+    let index = index_of(dump.bytes)?
+    let objects = index.objects
+    let kinds = [objects.kind(i.to_u32()) for i in 0..objects.len()]
+    assert kinds == [.Class, .Class, .Class, .Instance, .Instance, .ObjectArray, .PrimitiveArray]
+    assert objects.position(1) < objects.position(2)
+    assert objects.position(3) < objects.position(4)
+    // Each class object stands for its own class, also when the id is repeated.
+    let sizes = [index.classes.instance_size(objects.class(i) ?? NONE) for i in 0..3u32]
+    assert sizes == [8, 8, 77]
+}
+
+test "a repeated id as a parent means the class that Shark finds" {
+    let dump = SampleDump.new(4)
+    dump.open_segment(0x1c)
+    for size in [11u32, 22, 33] {
+        dump.class_start(5, 0, size)
+        dump.bytes.push_u32_be(0)
+    }
+    dump.plain_class(9, 5)
+    dump.close_segment()
+    let classes = index_of(dump.bytes)?.classes
+    // Of the 4 classes, a binary search looks at the second one first.
+    let parent = classes.parent(classes.find(9) ?? NONE) ?? NONE
+    assert classes.instance_size(parent) == 22
+}
+
+test "many objects with the same id are read in little time" {
+    let dump = SampleDump.new(4)
+    dump.open_segment(0x1c)
+    for i in 0..200_000u64 {
+        dump.instance(7, 5, b"")
+        if i % 4 == 0 {
+            dump.plain_class(5, 0)
+        }
+    }
+    dump.close_segment()
+    let index = index_of(dump.bytes)?
+    assert index.classes.find(5).is_some()
+    assert index.objects.find(7).is_some()
+}

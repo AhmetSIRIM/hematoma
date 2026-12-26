@@ -1,0 +1,81 @@
+namespace hprof
+
+/// An object that is alive for a reason outside the heap.
+@derive(Copy, Eq)
+pub struct GcRoot {
+    /// The heap dump does not always hold the object.
+    pub id: u64
+    pub kind: RootKind
+    /// The number of the thread for the kinds that have one, else 0.
+    pub thread: u32
+}
+
+/// The roots that Shark follows: first the system classes by id, each of them once, then the
+/// others in the order of the file. A dump can hold millions of them, so they are kept short.
+pub struct RootTable {
+    priv system_class_ids: IdColumn
+    priv other_ids: IdColumn
+    priv other_kinds: Vec<RootKind>
+    /// As long as the last root with a thread needs it to be.
+    priv other_threads: Vec<u32>
+}
+
+pub fn RootTable.len(roots: RootTable) -> u64 {
+    roots.system_class_ids.len() + roots.other_ids.len()
+}
+
+pub fn RootTable.at(roots: RootTable, i: u64) -> GcRoot {
+    let system_classes = roots.system_class_ids.len()
+    if i < system_classes {
+        return GcRoot { id: roots.system_class_ids.at(i), kind: .StickyClass, thread: 0 }
+    }
+    let other = i - system_classes
+    let thread = if other < roots.other_threads.len() { roots.other_threads[other] } else { 0 }
+    GcRoot { id: roots.other_ids.at(other), kind: roots.other_kinds[other], thread }
+}
+
+pub fn RootTable.count(roots: RootTable, kind: RootKind) -> u64 {
+    if kind == .StickyClass { roots.system_class_ids.len() } else { roots.other_kinds.count { other => other == kind } }
+}
+
+/// Collects the roots in the order of the file.
+pub struct RootTableBuilder {
+    priv roots: RootTable
+}
+
+pub fn RootTableBuilder.new(id_size: u64) -> RootTableBuilder {
+    RootTableBuilder {
+        roots: RootTable {
+            system_class_ids: IdColumn.with_capacity(id_size, 0)
+            other_ids: IdColumn.with_capacity(id_size, 0)
+            other_kinds: []
+            other_threads: []
+        }
+    }
+}
+
+/// Adds a root, unless Shark leaves it out.
+pub fn RootTableBuilder.push(mut builder: RootTableBuilder, root: GcRoot) {
+    if root.id == 0 || !root.kind.is_followed() {
+        return
+    }
+    if root.kind == .StickyClass {
+        builder.roots.system_class_ids.push(root.id)
+        return
+    }
+    if root.thread != 0 {
+        while builder.roots.other_threads.len() < builder.roots.other_ids.len() {
+            builder.roots.other_threads.push(0)
+        }
+        builder.roots.other_threads.push(root.thread)
+    }
+    builder.roots.other_ids.push(root.id)
+    builder.roots.other_kinds.push(root.kind)
+}
+
+pub fn RootTableBuilder.finish(move builder: RootTableBuilder) -> RootTable {
+    let RootTableBuilder { roots } = move builder
+    // Some dumps repeat a system class thousands of times.
+    roots.system_class_ids.sort_distinct()
+    roots
+}

@@ -1,0 +1,216 @@
+namespace hprof
+
+/// Stands for "no such object, class or text" where an index is expected.
+pub const NONE: u32 = 4_294_967_295
+
+/// A list of ids that takes as many bytes per id as the heap dump does.
+pub struct IdColumn {
+    priv id_size: u64
+    /// Filled when an id has 4 bytes.
+    priv narrow: Vec<u32>
+    /// Filled when an id has 8 bytes.
+    priv wide: Vec<u64>
+}
+
+pub fn IdColumn.with_capacity(id_size: u64, count: u64) -> IdColumn {
+    if id_size == 4 {
+        IdColumn { id_size, narrow: Vec.with_capacity(count), wide: [] }
+    } else {
+        IdColumn { id_size, narrow: [], wide: Vec.with_capacity(count) }
+    }
+}
+
+@inline
+pub fn IdColumn.push(mut ids: IdColumn, id: u64) {
+    if ids.id_size == 4 { ids.narrow.push(id.to_u32()) } else { ids.wide.push(id) }
+}
+
+@inline
+pub fn IdColumn.at(ids: IdColumn, i: u64) -> u64 {
+    if ids.id_size == 4 { ids.narrow[i].to_u64() } else { ids.wide[i] }
+}
+
+pub fn IdColumn.len(ids: IdColumn) -> u64 {
+    ids.narrow.len() + ids.wide.len()
+}
+
+/// A number that grows with the id. Shark compares ids as signed numbers, so an id with the
+/// highest bit set comes before the others. The order of our objects follows Shark's.
+@inline
+priv fn rank_key(id: u64, id_size: u64) -> u64 {
+    if id_size == 4 { id ^ 0x8000_0000 } else { id ^ 0x8000_0000_0000_0000 }
+}
+
+/// The places of the ids, from the lowest id to the highest. Equal ids keep their order.
+pub fn IdColumn.sorted_places(ids: IdColumn) -> Vec<u32> {
+    // Sorting numbers that hold half an id and a place is much faster than comparing ids.
+    let count = ids.len()
+    let keys = Vec.with_capacity<u64>(count)
+    for i in 0..count {
+        keys.push((rank_key(ids.at(i), ids.id_size) << 32) | i)
+    }
+    keys.sort_u64()
+    let places = places_in(keys)
+    if ids.id_size == 4 {
+        return places
+    }
+    keys.clear()
+    for i in 0..count {
+        keys.push(((rank_key(ids.at(places[i].to_u64()), ids.id_size) >> 32) << 32) | i)
+    }
+    keys.sort_u64()
+    for i in 0..count {
+        keys[i] = places[keys[i] & 0xffff_ffff].to_u64()
+    }
+    places_in(keys)
+}
+
+priv fn places_in(keys: [u64]) -> Vec<u32> {
+    let places = Vec.with_capacity<u32>(keys.len())
+    for key in keys {
+        places.push((key & 0xffff_ffff).to_u32())
+    }
+    places
+}
+
+/// Sorts the ids in place, lowest first, and keeps one of each.
+pub fn IdColumn.sort_distinct(mut ids: IdColumn) {
+    for id in mut ids.narrow {
+        id = id ^ 0x8000_0000
+    }
+    std.slice.sort_u32(mut ids.narrow)
+    ids.narrow.dedup()
+    for id in mut ids.narrow {
+        id = id ^ 0x8000_0000
+    }
+    for id in mut ids.wide {
+        id = id ^ 0x8000_0000_0000_0000
+    }
+    ids.wide.sort_u64()
+    ids.wide.dedup()
+    for id in mut ids.wide {
+        id = id ^ 0x8000_0000_0000_0000
+    }
+}
+
+/// Keeps only the last of the places that hold the same id.
+pub fn IdColumn.last_places(ids: IdColumn, places: [u32]) -> Vec<u32> {
+    [
+        places[i] for i in 0..places.len()
+        if i + 1 == places.len() || ids.at(places[i].to_u64()) != ids.at(places[i + 1].to_u64())
+    ]
+}
+
+/// Ids in ascending order, each found by its place in that order.
+pub struct SortedIds {
+    priv ids: IdColumn
+    /// Where the ids of each bucket start. A bucket holds the ids whose distance to the lowest
+    /// one has the same upper bits, so a lookup searches a few ids and not all of them.
+    priv bucket_starts: Vec<u32>
+    priv shift: u64
+}
+
+/// Takes the ids at `places`, which are in ascending order.
+pub fn SortedIds.from_places(ids: IdColumn, places: [u32]) -> SortedIds {
+    let count = places.len()
+    let sorted = IdColumn.with_capacity(ids.id_size, count)
+    for place in places {
+        sorted.push(ids.at(place.to_u64()))
+    }
+    if count == 0 {
+        return SortedIds { ids: sorted, bucket_starts: [0], shift: 0 }
+    }
+    let lowest = rank_key(sorted.at(0), ids.id_size)
+    let span = rank_key(sorted.at(count - 1), ids.id_size) - lowest
+    let shift: u64 = 0
+    while (span >> shift) > count {
+        shift += 1
+    }
+    let bucket_count = (span >> shift) + 1
+    let starts = Vec.with_capacity(bucket_count + 1)
+    for i in 0..count {
+        let bucket = (rank_key(sorted.at(i), ids.id_size) - lowest) >> shift
+        while starts.len() <= bucket {
+            starts.push(i.to_u32())
+        }
+    }
+    starts.push(count.to_u32())
+    SortedIds { ids: sorted, bucket_starts: starts, shift }
+}
+
+pub fn SortedIds.len(sorted: SortedIds) -> u64 {
+    sorted.ids.len()
+}
+
+@inline
+pub fn SortedIds.at(sorted: SortedIds, i: u64) -> u64 {
+    sorted.ids.at(i)
+}
+
+/// The place of `id`, or of the first of several that are equal.
+pub fn SortedIds.find(sorted: SortedIds, id: u64) -> Option<u32> {
+    if sorted.len() == 0 {
+        return .None
+    }
+    let size = sorted.ids.id_size
+    let key = rank_key(id, size)
+    let lowest = rank_key(sorted.at(0), size)
+    if key < lowest {
+        return .None
+    }
+    let bucket = (key - lowest) >> sorted.shift
+    // Not `bucket + 1`, which can be past the largest number.
+    if bucket >= sorted.bucket_starts.len() - 1 {
+        return .None
+    }
+    let low = sorted.bucket_starts[bucket].to_u64()
+    let end = sorted.bucket_starts[bucket + 1].to_u64()
+    let high = end
+    while low < high {
+        let middle = (low + high) / 2
+        if rank_key(sorted.at(middle), size) < key {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    if low < end && sorted.at(low) == id { .Some(low.to_u32()) } else { .None }
+}
+
+/// The place after the last id that is equal to the one at `first`.
+pub fn SortedIds.end_of_equal(sorted: SortedIds, first: u64) -> u64 {
+    let low = first + 1
+    if low == sorted.len() || sorted.at(low) != sorted.at(first) {
+        return low
+    }
+    let size = sorted.ids.id_size
+    let key = rank_key(sorted.at(first), size)
+    let high = sorted.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if rank_key(sorted.at(middle), size) == key {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+/// Which of the equal ids from `first` up to `end` Shark finds in a sorted list of `count` ids:
+/// the first one that its binary search looks at.
+pub fn place_shark_finds(count: u64, first: u64, end: u64) -> u64 {
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let middle = (low + high - 1) / 2
+        if middle < first {
+            low = middle + 1
+        } else if middle >= end {
+            high = middle
+        } else {
+            return middle
+        }
+    }
+    first
+}

@@ -1,0 +1,72 @@
+namespace hprof
+
+/// Ids with gaps of very different sizes, some of them twice.
+fn mixed_ids(id_size: u64) -> Vec<u64> {
+    let rng = std.rand.seeded(11)
+    let limit = if id_size == 4 { 0xffff_ffffu64 } else { std.u64.MAX }
+    let ids: Vec<u64> = [0, limit, limit / 2, limit / 2 + 1, 5, 5]
+    for i in 0..3000u64 {
+        let shift = rng.next() % 64
+        ids.push((rng.next() >> shift) & limit)
+        ids.push(0x1200_0000 + i * 8)
+    }
+    ids
+}
+
+fn column_of(ids: [u64], id_size: u64) -> IdColumn {
+    let column = IdColumn.with_capacity(id_size, 0)
+    for id in ids {
+        column.push(id)
+    }
+    column
+}
+
+test "ids sort as signed numbers, and equal ones keep their order" {
+    for id_size in [4u64, 8] {
+        let ids = mixed_ids(id_size)
+        let places = column_of(ids, id_size).sorted_places()
+        assert places.len() == ids.len()
+        for i in 1..places.len() {
+            let before = ids[places[i - 1].to_u64()]
+            let after = ids[places[i].to_u64()]
+            let grows = if id_size == 4 { before.to_u32().to_i32() < after.to_u32().to_i32() } else { before.to_i64() < after.to_i64() }
+            assert grows || (before == after && places[i - 1] < places[i])
+        }
+    }
+}
+
+test "a lookup finds the first of equal ids and nothing else" {
+    for id_size in [4u64, 8] {
+        let ids = mixed_ids(id_size)
+        let column = column_of(ids, id_size)
+        let sorted = SortedIds.from_places(column, column.sorted_places())
+        for id in ids {
+            let .Some(found) = sorted.find(id) else { std.test.fail_msg("id $id is lost"); return }
+            assert sorted.at(found.to_u64()) == id
+            assert found == 0 || sorted.at(found.to_u64() - 1) != id
+            let next = if id_size == 4 { (id + 1) & 0xffff_ffff } else { id.wrapping_add(1) }
+            assert sorted.find(next).is_some() == ids.contains(next)
+        }
+    }
+}
+
+test "a lookup among no ids or one id works" {
+    let none = SortedIds.from_places(column_of([], 4), [])
+    assert none.find(0).is_none()
+    let one = SortedIds.from_places(column_of([9], 8), [0])
+    assert one.find(9) == .Some(0)
+    assert one.find(8).is_none() && one.find(10).is_none()
+}
+
+test "sorting distinct ids gives Shark's order without repeats" {
+    for id_size in [4u64, 8] {
+        let ids = mixed_ids(id_size)
+        let column = column_of(ids, id_size)
+        let sorted = SortedIds.from_places(column, column.last_places(column.sorted_places()))
+        column.sort_distinct()
+        assert column.len() == sorted.len()
+        for i in 0..sorted.len() {
+            assert column.at(i) == sorted.at(i)
+        }
+    }
+}

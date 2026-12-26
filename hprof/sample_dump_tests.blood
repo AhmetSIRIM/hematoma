@@ -1,0 +1,213 @@
+namespace hprof
+
+/// Writes heap dumps for tests, record by record. Ids are written as given, whatever they mean.
+struct SampleDump {
+    bytes: std.bytes.Bytes
+    id_size: u64
+    /// Where the length of the open heap segment stands, or 0.
+    segment_len_at: u64
+}
+
+fn SampleDump.new(id_size: u64) -> SampleDump {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("JAVA PROFILE 1.0.3")
+    bytes.push_byte(0)
+    bytes.push_u32_be(id_size.to_u32())
+    bytes.push_u64_be(1_700_000_000_000)
+    SampleDump { bytes, id_size, segment_len_at: 0 }
+}
+
+fn SampleDump.id(mut dump: SampleDump, id: u64) {
+    if dump.id_size == 4 { dump.bytes.push_u32_be(id.to_u32()) } else { dump.bytes.push_u64_be(id) }
+}
+
+/// The start of a record outside a heap segment.
+fn SampleDump.top_level(mut dump: SampleDump, tag: u8, len: u64) {
+    dump.bytes.push_byte(tag)
+    dump.bytes.push_u32_be(0)
+    dump.bytes.push_u32_be(len.to_u32())
+}
+
+fn SampleDump.text(mut dump: SampleDump, id: u64, text: str) {
+    dump.top_level(0x01, dump.id_size + text.len())
+    dump.id(id)
+    dump.bytes.push_str(text)
+}
+
+fn SampleDump.class_name(mut dump: SampleDump, class_id: u64, text_id: u64) {
+    dump.top_level(0x02, 8 + 2 * dump.id_size)
+    dump.bytes.push_u32_be(1)
+    dump.id(class_id)
+    dump.bytes.push_u32_be(0)
+    dump.id(text_id)
+}
+
+fn SampleDump.open_segment(mut dump: SampleDump, tag: u8) {
+    dump.top_level(tag, 0)
+    dump.segment_len_at = dump.bytes.len() - 4
+}
+
+fn SampleDump.close_segment(mut dump: SampleDump) {
+    let len = dump.bytes.len() - dump.segment_len_at - 4
+    dump.bytes.put_u32_be(dump.segment_len_at, len.to_u32())
+    dump.segment_len_at = 0
+}
+
+/// A root whose record holds `extra` bytes after the id. The first four are the thread 7.
+fn SampleDump.root(mut dump: SampleDump, tag: u8, id: u64, extra: u64) {
+    dump.bytes.push_byte(tag)
+    dump.id(id)
+    for i in 0..extra {
+        dump.bytes.push_byte(if i == 3 { 7 } else { 0 })
+    }
+}
+
+/// A class up to and including its constant pool, which holds one int. Statics and fields follow.
+fn SampleDump.class_start(mut dump: SampleDump, id: u64, parent: u64, instance_size: u32) {
+    dump.bytes.push_byte(0x20)
+    dump.id(id)
+    dump.bytes.push_u32_be(0)
+    dump.id(parent)
+    for _ in 0..5u64 {
+        dump.id(0)
+    }
+    dump.bytes.push_u32_be(instance_size)
+    dump.bytes.push_u16_be(1)
+    dump.bytes.push_u16_be(0)
+    dump.bytes.push_byte(10)
+    dump.bytes.push_u32_be(99)
+}
+
+/// A class without fields.
+fn SampleDump.plain_class(mut dump: SampleDump, id: u64, parent: u64) {
+    dump.class_start(id, parent, 8)
+    dump.bytes.push_u16_be(0)
+    dump.bytes.push_u16_be(0)
+}
+
+fn SampleDump.instance(mut dump: SampleDump, id: u64, class_id: u64, values: [u8]) {
+    dump.bytes.push_byte(0x21)
+    dump.id(id)
+    dump.bytes.push_u32_be(0)
+    dump.id(class_id)
+    dump.bytes.push_u32_be(values.len().to_u32())
+    dump.bytes.push_bytes(values)
+}
+
+fn SampleDump.object_array(mut dump: SampleDump, id: u64, class_id: u64, elements: [u64]) {
+    dump.bytes.push_byte(0x22)
+    dump.id(id)
+    dump.bytes.push_u32_be(0)
+    dump.bytes.push_u32_be(elements.len().to_u32())
+    dump.id(class_id)
+    for element in elements {
+        dump.id(element)
+    }
+}
+
+fn SampleDump.primitive_array(mut dump: SampleDump, id: u64, type_code: u8, count: u32, values: [u8]) {
+    dump.bytes.push_byte(0x23)
+    dump.id(id)
+    dump.bytes.push_u32_be(0)
+    dump.bytes.push_u32_be(count)
+    dump.bytes.push_byte(type_code)
+    dump.bytes.push_bytes(values)
+}
+
+/// An id with the highest bit set, which Shark sorts before all others.
+fn high_id(id_size: u64) -> u64 {
+    if id_size == 4 { 0xf000_0010 } else { 0xf000_0000_0000_0010 }
+}
+
+/// A dump with every kind of record, and the odd things that real dumps do.
+fn full_dump(id_size: u64) -> SampleDump {
+    let dump = SampleDump.new(id_size)
+    dump.text(1, "wrong")
+    dump.text(1, "java.lang.Object")
+    dump.text(2, "Activity")
+    dump.text(3, "mDestroyed")
+    dump.text(4, "sInstance")
+    dump.text(5, "sSmall")
+    dump.class_name(0x100, 1)
+    dump.class_name(0x200, 1)
+    dump.class_name(0x200, 2)
+    // Unloading a class, a stack trace and a record of an unknown kind change nothing.
+    dump.top_level(0x03, 4)
+    dump.bytes.push_u32_be(1)
+    dump.top_level(0x05, 12)
+    dump.bytes.push_u32_be(1)
+    dump.bytes.push_u32_be(1)
+    dump.bytes.push_u32_be(0)
+    dump.top_level(0x77, 3)
+    dump.bytes.push_str("abc")
+
+    dump.open_segment(0x1c)
+    dump.bytes.push_byte(0xfe)
+    dump.bytes.push_u32_be(65)
+    dump.id(1)
+    // The same system class three times, and the null reference.
+    dump.root(0x05, 0x200, 0)
+    dump.root(0x05, 0x100, 0)
+    dump.root(0x05, 0x200, 0)
+    dump.root(0x05, 0, 0)
+    dump.root(0x01, 0x300, id_size)
+    dump.root(0x01, 0, id_size)
+    dump.root(0x02, 0x300, 8)
+    dump.root(0x03, 0x300, 8)
+    dump.root(0x04, 0x300, 4)
+    dump.root(0x06, 0x300, 4)
+    dump.root(0x07, 0x300, 0)
+    dump.root(0x08, 0x300, 8)
+    // An object that is nowhere in the dump.
+    dump.root(0x8e, 0x999, 8)
+    for ignored in [0xffu8, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x90] {
+        dump.root(ignored, 0x300, 0)
+    }
+    dump.instance(0x300, 0x200, b"\x01\x00\x00\x00\x2a")
+    dump.close_segment()
+
+    dump.open_segment(0x0c)
+    dump.class_start(0x200, 0x100, 5)
+    dump.bytes.push_u16_be(2)
+    dump.id(4)
+    dump.bytes.push_byte(2)
+    dump.id(0x300)
+    dump.id(5)
+    dump.bytes.push_byte(9)
+    dump.bytes.push_u16_be(513)
+    dump.bytes.push_u16_be(2)
+    dump.id(3)
+    dump.bytes.push_byte(4)
+    dump.id(77)
+    dump.bytes.push_byte(10)
+    dump.plain_class(0x100, 0)
+    dump.object_array(high_id(id_size), 0x200, [0x300, 0, 0x999])
+    dump.primitive_array(0x250, 11, 2, b"0123456789abcdef")
+    dump.primitive_array(0x251, 8, 0, b"")
+    // An instance of a class that is not in the dump.
+    dump.instance(0x150, 0x888, b"")
+    dump.close_segment()
+    dump.top_level(0x2c, 0)
+    dump
+}
+
+/// Reads the bytes as a heap dump.
+fn index_of(bytes: [u8]) -> HeapIndex fails { DumpError, std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("sample.hprof", bytes.to_vec())?
+        let file = HeapFile.open("sample.hprof")?
+        defer HeapFile.close(move file)
+        HeapIndex.read(mut file)?
+    }
+}
+
+/// Why the bytes are refused, or an empty text when they are not.
+fn refusal_of(bytes: [u8]) -> str fails { std.sys.IoError } {
+    try {
+        let _ = index_of(bytes)?
+        ""
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        e => "$e"
+    }
+}

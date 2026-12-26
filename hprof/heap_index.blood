@@ -1,0 +1,42 @@
+namespace hprof
+
+/// What the rest of the program asks about a heap dump. Objects, classes and texts have small
+/// numbers in place of their ids, and everything else stays in the file.
+pub struct HeapIndex {
+    pub header: DumpHeader
+    pub objects: ObjectTable
+    pub classes: ClassTable
+    pub texts: TextTable
+    pub roots: RootTable
+}
+
+/// Reads the whole file once.
+pub fn HeapIndex.read(mut file: HeapFile) -> HeapIndex needs { std.sys.Fs } fails { DumpError } {
+    let header = DumpHeader.read(mut file)?
+    let objects = ObjectTableBuilder.new(header.id_size, file.len)
+    let classes = ClassTableBuilder.new(header.id_size)
+    let texts = TextTableBuilder.new(header.id_size)
+    let roots = RootTableBuilder.new(header.id_size)
+
+    let records = HeapRecords.new(header)
+    while records.next(mut file)? is .Some(record) {
+        match record {
+            .Text { id, at, len } => texts.push(id, at, len)
+            .ClassName { class_id, text_id } => classes.push_name(class_id, text_id)
+            .Class { id, at, statics_at } => {
+                objects.push(.Class, id, at, id)
+                classes.push(mut file, id, at, statics_at)?
+            }
+            .Instance { id, at, class_id } => objects.push(.Instance, id, at, class_id)
+            .ObjectArray { id, at, class_id } => objects.push(.ObjectArray, id, at, class_id)
+            .PrimitiveArray { id, at, element } => objects.push(.PrimitiveArray, id, at, element.code().to_u64())
+            .Root { kind, id, thread } => roots.push(GcRoot { id, kind, thread })
+        }
+    }
+
+    let root_table = (move roots).finish()
+    let text_table = (move texts).finish()
+    let class_table = (move classes).finish(text_table)?
+    let object_table = (move objects).finish(class_table)
+    HeapIndex { header, objects: move object_table, classes: move class_table, texts: move text_table, roots: move root_table }
+}
