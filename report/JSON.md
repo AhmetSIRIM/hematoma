@@ -11,6 +11,9 @@ One object on one line, in ASCII. All fields below are always there; one that ha
 | `unreachableObjects` | leaking objects without a path from a GC root |
 | `metadata` | an object with the names and values of the text report, all of them strings |
 
+`retainedBytes` is never negative and stops at 9007199254740991. The text report shows the numbers of Shark, which
+wrap around at 32 bits, so it can differ above 2 GB.
+
 A leak is a group of traces with the same cause:
 
 | Field | Value |
@@ -19,7 +22,7 @@ A leak is a group of traces with the same cause:
 | `signature` | the SHA-1 with which Shark names the cause, the same in every heap dump |
 | `shortDescription` | the first suspect reference, or the class of the leaking object, or the pattern |
 | `pattern`, `description` | what is known about a library leak, or `null` for one of the app |
-| `retainedBytes`, `retainedObjectCount` | the sums over all traces, which wrap around at 32 bits like in Shark |
+| `retainedBytes`, `retainedObjectCount` | the sums over all traces |
 | `traces` | all of them; the text report shows only the first |
 
 A trace is a path to one leaking object:

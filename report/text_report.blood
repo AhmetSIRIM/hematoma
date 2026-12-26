@@ -65,7 +65,7 @@ priv fn Analysis.write_text_to(analysis: Analysis, mut output: ReportOutput, fil
 }
 
 priv fn Analysis.write_leak(analysis: Analysis, mut output: ReportOutput, leak: Leak) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
-    output.write("${leak.size.bytes} bytes retained by leaking objects\n")?
+    output.write("${leak.wrapped_bytes} bytes retained by leaking objects\n")?
     if leak.traces.len() > 1 {
         output.write("Displaying only 1 leak trace out of ${leak.traces.len()} with the same signature\n")?
     }

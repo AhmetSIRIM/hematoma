@@ -20,9 +20,9 @@ test "traces with the same suspects are one leak, in the order of the first trac
     ]
     assert [leak.traces.len() for leak in analysis.application_leaks] == [1, 2]
     assert [analysis.short_description(leak) for leak in analysis.application_leaks] == ["App.next", "App.next"]
-    let one = analysis.application_leaks[0].size.bytes
-    assert analysis.application_leaks[1].size.bytes == 2 * one
-    assert analysis.application_leaks[1].size.count == 2
+    let one = analysis.application_leaks[0].retained_bytes
+    assert analysis.application_leaks[1].retained_bytes == 2 * one
+    assert analysis.application_leaks[1].object_count == 2
 }
 
 test "suspects start again after an object in use and end at the first leaking one" {
@@ -60,6 +60,8 @@ test "a trace has the size of its largest leaking object, and sums wrap around" 
         for _ in 0..2 {
             groups.add("s", .None, TraceEnd { step: 0, size: paths.RetainedSize { bytes: 2_147_483_647, exact_bytes: 2_147_483_647, count: 1 } })
         }
-        assert groups.leaks[0].size == paths.RetainedSize { bytes: -2, exact_bytes: 4_294_967_294, count: 2 }
+        assert groups.leaks[0].wrapped_bytes == -2
+        assert groups.leaks[0].retained_bytes == 4_294_967_294
+        assert groups.leaks[0].object_count == 2
     }
 }

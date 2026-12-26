@@ -1,7 +1,10 @@
 namespace report
 
 /// Goes up when a field changes its meaning or goes away. New fields do not count.
-const JSON_FORMAT_VERSION: i64 = 1
+const JSON_FORMAT_VERSION: u64 = 1
+
+/// The largest whole number that every reader of JSON keeps exact.
+const MAX_JSON_NUMBER: u64 = 9_007_199_254_740_991
 
 /// Writes the whole result with all traces as one line of JSON. `report/JSON.md` tells what each field
 /// means.
@@ -56,7 +59,7 @@ priv fn Analysis.write_json_leak(analysis: Analysis, mut json: JsonOutput, leak:
         json.null_field("pattern")?
         json.null_field("description")?
     }
-    write_json_size(mut json, .Some(leak.size))?
+    write_json_size(mut json, leak.retained_bytes, leak.object_count)?
     json.key("traces")?
     json.open_list()?
     for end in leak.traces {
@@ -76,7 +79,7 @@ priv fn Analysis.write_json_trace(analysis: Analysis, mut json: JsonOutput, end:
         json.text_field("description", root_text(kind))?
         json.close_object()?
     }
-    write_json_size(mut json, .Some(end.size))?
+    write_json_size(mut json, end.size.exact_bytes, end.size.count.to_u64())?
     json.key("steps")?
     json.open_list()?
     for place in 0..trace.steps.len() {
@@ -84,7 +87,12 @@ priv fn Analysis.write_json_trace(analysis: Analysis, mut json: JsonOutput, end:
         let next = if place + 1 < trace.steps.len() { Option.Some(analysis.steps[trace.steps[place + 1].to_u64()]) } else { Option<TraceStep>.None }
         json.open_object()?
         analysis.write_json_object(mut json, analysis.steps[i].notes, trace.status(place), analysis.reason(trace, place))?
-        write_json_size(mut json, analysis.sizes[i])?
+        if analysis.sizes[i] is .Some(size) {
+            write_json_size(mut json, size.exact_bytes, size.count.to_u64())?
+        } else {
+            json.null_field("retainedBytes")?
+            json.null_field("retainedObjectCount")?
+        }
         analysis.write_json_labels(mut json, analysis.steps[i].notes, if next is .Some(step) { analysis.known_leak(step) } else { Option<str>.None })?
         if next is .Some(step) && step.holder is .Reference { kind, owner, name } {
             json.key("reference")?
@@ -136,14 +144,9 @@ priv fn Analysis.write_json_labels(analysis: Analysis, mut json: JsonOutput, not
     json.close_list()?
 }
 
-priv fn write_json_size(mut json: JsonOutput, size: Option<paths.RetainedSize>) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
-    if size is .Some(known) {
-        json.number_field("retainedBytes", known.bytes.to_i64())?
-        json.number_field("retainedObjectCount", known.count.to_i64())?
-    } else {
-        json.null_field("retainedBytes")?
-        json.null_field("retainedObjectCount")?
-    }
+priv fn write_json_size(mut json: JsonOutput, bytes: u64, count: u64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    json.number_field("retainedBytes", std.num.min(bytes, MAX_JSON_NUMBER))?
+    json.number_field("retainedObjectCount", count)?
 }
 
 priv fn reference_kind_name(kind: paths.ReferenceKind) -> str {

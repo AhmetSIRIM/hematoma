@@ -66,3 +66,23 @@ test "a library leak has its pattern, and what a local variable holds has no nam
     assert text.contains("{\"kind\":\"library\",\"signature\":\"${sha1(pattern)}\",\"shortDescription\":\"$pattern\",\"pattern\":\"$pattern\",\"description\":\"On some devices ")
     assert text.contains("\"labels\":[\"Library leak match: $pattern\"]")
 }
+
+test "the numbers of a leak are sums that never wrap around" {
+    let sample = app_sample()
+    let _ = sample.class("sun.misc.Cleaner", "java.lang.ref.Reference", [("thunk", REFERENCE)])
+    let _ = sample.class(r"libcore.util.NativeAllocationRegistry$CleanerThunk", OBJECT, [(r"this$0", REFERENCE)])
+    let _ = sample.class("libcore.util.NativeAllocationRegistry", OBJECT, [("size", LONG)])
+    let ends = [activity(mut sample, true, 0) for _ in 0..2]
+    for end in ends {
+        // Each owns native memory that Shark takes for a negative number.
+        let registry = sample.instance("libcore.util.NativeAllocationRegistry", [("size", 3_000_000_000)])
+        let thunk = sample.instance(r"libcore.util.NativeAllocationRegistry$CleanerThunk", [(r"this$0", registry)])
+        let _ = sample.instance("sun.misc.Cleaner", [("referent", end), ("thunk", thunk)])
+    }
+    paths.hold(mut sample, sample.object_array("java.lang.Object[]", ends))
+    let text = json_of(sample)?
+    assert text.contains("\"retainedBytes\":6000000016,\"retainedObjectCount\":2,\"traces\":[")
+    assert text.split("\"retainedBytes\":3000000008,\"retainedObjectCount\":1,\"steps\":[").len() == 3
+    assert text.split("\"retainedBytes\":3000000008,\"retainedObjectCount\":1,\"labels\":[").len() == 3
+    assert text_of(sample, false)?.contains("\n1705032720 bytes retained by leaking objects\nDisplaying only 1 leak trace out of 2 with the same signature\n")
+}
