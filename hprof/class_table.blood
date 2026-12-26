@@ -171,7 +171,10 @@ pub fn ClassTableBuilder.finish(move builder: ClassTableBuilder, texts: TextTabl
             .Some(found) => texts.find(name_ids.at(name_places[found.to_u64()].to_u64())) ?? NONE
             .None => NONE
         }
-        sorted_entries.push(ClassEntry { name, parent: sorted.find(parent_ids.at(i)) ?? NONE, ..entries[i] })
+        let parent_id = parent_ids.at(i)
+        // An id of 0 stands for nothing, even when a class has it.
+        let parent = if parent_id == 0 { NONE } else { sorted.find(parent_id) ?? NONE }
+        sorted_entries.push(ClassEntry { name, parent, ..entries[i] })
     }
     let classes = ClassTable {
         ids: move sorted

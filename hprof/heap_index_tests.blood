@@ -104,3 +104,15 @@ test "a dump much longer than one read is indexed in full" {
         assert std.bytes.load_u32_be(bytes, at).to_u64() == index.objects.id(object)
     }
 }
+
+test "a parent id of 0 means no parent, even when a class has the id 0" {
+    let dump = SampleDump.new(4)
+    dump.open_segment(0x1c)
+    dump.plain_class(0, 0)
+    dump.plain_class(5, 0)
+    dump.close_segment()
+    let classes = index_of(dump.bytes)?.classes
+    assert classes.len() == 2
+    assert classes.parent(classes.find(0) ?? NONE).is_none()
+    assert classes.parent(classes.find(5) ?? NONE).is_none()
+}
