@@ -1,0 +1,89 @@
+namespace hprof
+
+/// Rows with these ids, each with its place as the position and one of the four kinds.
+fn rows_of(ids: [u64], id_size: u64) -> ObjectRows {
+    let column = IdColumn.with_capacity(id_size, ids.len())
+    for id in ids {
+        column.push(id)
+    }
+    ObjectRows {
+        ids: move column
+        positions: [i.to_u32() for i in 0..ids.len()]
+        shapes: [((i * 7) % 4).to_u32() << 30 | i.to_u32() for i in 0..ids.len()]
+    }
+}
+
+/// Fails unless each row still holds what it started with, and is there once.
+fn check_complete(rows: ObjectRows, ids: [u64]) {
+    let seen = Vec.filled(ids.len(), false)
+    for i in 0..ids.len() {
+        let position = rows.positions[i].to_u64()
+        assert !seen[position]
+        seen[position] = true
+        assert rows.ids.at(i) == ids[position]
+        assert rows.shapes[i] == (((position * 7) % 4).to_u32() << 30 | position.to_u32())
+    }
+}
+
+fn check_sorted_by_id(rows: ObjectRows, ids: [u64]) {
+    check_complete(rows, ids)
+    for i in 1..ids.len() {
+        assert rows.ids.at(i - 1).to_i64() <= rows.ids.at(i).to_i64()
+    }
+}
+
+/// More rows than are sorted with a copy at once.
+const MANY_ROWS: u64 = 3 * COPIED_ROWS
+
+test "rows sort by id, whether there are few or many" {
+    let rng = std.rand.seeded(3)
+    for count in [0u64, 1, 2, 100, COPIED_ROWS, COPIED_ROWS + 1, MANY_ROWS] {
+        // Addresses, numbers of any size, and numbers that are mostly small.
+        let near = [0x70_0000_0000 + rng.below(count * 2) * 8 for _ in 0..count]
+        let far = [rng.next() for _ in 0..count]
+        let skewed = [rng.next() >> (rng.next() % 64) for _ in 0..count]
+        for ids in [near, far, skewed] {
+            let rows = rows_of(ids, 8)
+            rows.sort(0, count, .Id)
+            check_sorted_by_id(rows, ids)
+        }
+    }
+}
+
+test "rows that differ only in the lowest or the highest bit sort" {
+    for bit in [0u64, 63] {
+        let ids = [(i % 2) << bit for i in 0..MANY_ROWS]
+        let rows = rows_of(ids, 8)
+        rows.sort(0, ids.len(), .Id)
+        check_sorted_by_id(rows, ids)
+    }
+}
+
+test "two rows sort whether or not the distance of their ids fits in the copy" {
+    // One less than 2^48 is the largest distance that fits in the copy.
+    for distance in [(1u64 << 48) - 1, 1u64 << 48, (1u64 << 48) + 1] {
+        let ids = [distance, 0]
+        let rows = rows_of(ids, 8)
+        rows.sort(0, 2, .Id)
+        check_sorted_by_id(rows, ids)
+    }
+}
+
+test "many rows with the same id sort by kind and place" {
+    let ids = Vec.filled(MANY_ROWS, 9u64)
+    let rows = rows_of(ids, 4)
+    rows.sort(0, ids.len(), .Kind)
+    check_complete(rows, ids)
+    for i in 1..ids.len() {
+        let kind_before = rows.shapes[i - 1] >> 30
+        let kind = rows.shapes[i] >> 30
+        assert kind_before < kind || (kind_before == kind && rows.positions[i - 1] < rows.positions[i])
+    }
+}
+
+test "only the rows that are asked for are sorted" {
+    let ids: Vec<u64> = [9, 8, 7, 6, 5, 4]
+    let rows = rows_of(ids, 4)
+    rows.sort(1, 4, .Id)
+    assert [rows.ids.at(i) for i in 0..ids.len()] == [9, 6, 7, 8, 5, 4]
+}
