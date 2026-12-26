@@ -1,0 +1,160 @@
+namespace paths
+
+/// The fields that lead out of the instances of each class, in the order in which Shark follows
+/// them. It is worked out once for each class.
+pub struct FieldLayouts {
+    by_class: Vec<ClassLayout>
+    fields: Vec<LayoutField>
+    /// For the name of each field that holds a reference, its place in the order of Java.
+    name_ranks: Vec<u32>
+    /// Names of classes whose instances lead nowhere: strings, numbers and the like.
+    value_classes: Vec<u32>
+    object_class: Option<u32>
+    /// Instances of this size or less have no fields besides those of `java.lang.Object`.
+    bare_size: i32
+}
+
+@derive(Copy)
+pub struct ClassLayout {
+    is_known: bool
+    first: u32
+    count: u32
+    /// Bytes from the first value of an instance to the end of the last of these fields.
+    needed_len: u32
+}
+
+/// A field that holds a reference.
+@derive(Copy)
+priv struct LayoutField {
+    /// Bytes from the first value of the instance to this one.
+    offset: u32
+    declaring: u32
+    name: u32
+    /// The library leak that this field is known for, or `NONE`.
+    matcher: u32
+}
+
+/// The classes that wrap one value.
+priv const WRAPPER_CLASSES: [str; 8] = [
+    "java.lang.Boolean", "java.lang.Character", "java.lang.Float", "java.lang.Double",
+    "java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long",
+]
+
+pub fn FieldLayouts.new(mut heap: heap.Heap) -> FieldLayouts needs { std.sys.Fs } fails { heap.HeapError } {
+    let value_classes = names_of_class(mut heap, "java.lang.String")?
+    for class in WRAPPER_CLASSES {
+        for name in names_of_class(mut heap, class)? {
+            value_classes.push(name)
+        }
+    }
+    let object_class = heap.class_named(heap.name("java.lang.Object")?)
+    let bare_size: i32 = 0
+    if object_class is .Some(class) {
+        // On Android each object starts with the id of its class and a lock.
+        let android_size = heap.index.header.id_size.to_u32() + 4
+        if heap.index.classes.fields_len(class) == android_size {
+            bare_size = android_size.to_i32()
+        }
+    }
+    FieldLayouts {
+        by_class: Vec.filled(heap.index.classes.len(), ClassLayout { is_known: false, first: 0, count: 0, needed_len: 0 })
+        fields: []
+        name_ranks: rank_field_names(mut heap)?
+        value_classes: move value_classes
+        object_class
+        bare_size
+    }
+}
+
+priv fn rank_field_names(mut heap: heap.Heap) -> Vec<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let is_wanted = Vec.filled(heap.index.texts.len(), false)
+    for class in 0..heap.index.classes.len() {
+        for field in heap.index.classes.fields(class.to_u32()) {
+            if field.value_type is .Reference && field.name != hprof.NONE {
+                is_wanted[field.name.to_u64()] = true
+            }
+        }
+    }
+    let names: Vec<u32> = [i.to_u32() for i in 0..is_wanted.len() if is_wanted[i]]
+    let texts: Vec<str> = []
+    for name in names {
+        texts.push(text_of(mut heap, name)?)
+    }
+    let of_texts = java_ranks(texts)
+    let ranks = Vec.filled(heap.index.texts.len(), 0u32)
+    for i in 0..names.len() {
+        ranks[names[i].to_u64()] = of_texts[i]
+    }
+    ranks
+}
+
+priv fn text_of(mut heap: heap.Heap, text: u32) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    try { std.text.from_utf8_lossy(heap.index.texts.bytes(mut heap.file, text)?) } catch { why => fail .Unusable(why) }
+}
+
+@inline
+pub fn FieldLayouts.of(mut layouts: FieldLayouts, heap: heap.Heap, matchers: ActiveMatchers, class: u32) -> ClassLayout fails { heap.HeapError } {
+    let known = layouts.by_class[class.to_u64()]
+    if known.is_known { known } else { layouts.work_out(heap, matchers, class)? }
+}
+
+@inline(never)
+priv fn FieldLayouts.work_out(mut layouts: FieldLayouts, heap: heap.Heap, matchers: ActiveMatchers, class: u32) -> ClassLayout fails { heap.HeapError } {
+    let layout = ClassLayout { is_known: true, first: layouts.fields.len().to_u32(), count: 0, needed_len: 0 }
+    if layouts.has_references(heap, class)? {
+        let known = matchers_of_fields(heap, matchers, class, layouts.object_class)?
+        let places: Vec<heap.FieldPlace> = []
+        // Fields with the same name stay in the order of the file.
+        let order: Vec<u64> = []
+        for place in heap.places(class)? {
+            if layouts.object_class is .Some(root) && place.declaring == root {
+                break
+            }
+            if place.value_type is .Reference {
+                order.push((layouts.name_ranks[place.name.to_u64()].to_u64() << 32) | places.len())
+                places.push(place)
+            }
+        }
+        order.sort_u64()
+        for key in order {
+            let place = places[key & 0xffff_ffff]
+            let matcher = hprof.NONE
+            if (known.find_index { m => m.field == place.name }) is .Some(i) {
+                if known[i].matcher == hprof.NONE {
+                    continue
+                }
+                matcher = known[i].matcher
+            }
+            layouts.fields.push(LayoutField { offset: place.offset, declaring: place.declaring, name: place.name, matcher })
+            layout.count += 1
+            layout.needed_len = std.num.max(layout.needed_len, place.offset + heap.index.header.id_size.to_u32())
+        }
+    }
+    layouts.by_class[class.to_u64()] = layout
+    layout
+}
+
+priv fn FieldLayouts.has_references(layouts: FieldLayouts, heap: heap.Heap, class: u32) -> bool fails { heap.HeapError } {
+    let .Some(name) = heap.index.classes.name(class) else { fail .NoName(heap.index.classes.id(class)) }
+    !layouts.value_classes.contains(name) && heap.index.classes.instance_size(class).to_i32() > layouts.bare_size
+}
+
+/// The matchers for the fields of an instance. A matcher counts for each field with its name, also
+/// for one that another class declares, and the one nearest to the class of the instance wins. An
+/// ignored field has the matcher `NONE`.
+priv fn matchers_of_fields(heap: heap.Heap, matchers: ActiveMatchers, class: u32, object_class: Option<u32>) -> Vec<FieldMatcher> fails { heap.HeapError } {
+    let found: Vec<FieldMatcher> = []
+    let next: Option<u32> = .Some(class)
+    while next is .Some(current) && next != object_class {
+        let .Some(name) = heap.index.classes.name(current) else { fail .NoName(heap.index.classes.id(current)) }
+        if matchers.instance_fields.get_view(name) is .Some(of_class) {
+            for i in 0..of_class.len() {
+                if !found.any({ m => m.field == of_class[i].field }) {
+                    found.push(of_class[i])
+                }
+            }
+        }
+        next = heap.parent(current)?
+    }
+    found
+}

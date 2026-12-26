@@ -1,0 +1,70 @@
+namespace paths
+
+/// For each object that the search found, the object that all paths to it lead through.
+///
+/// Objects are numbered from 1 in the order in which they are found. The number 0 stands for the
+/// roots. An object is found after its dominator, so the dominator has the smaller number.
+pub struct DominatorTree {
+    /// The number of each object, or 0 when it is not found.
+    numbers: Vec<u32>
+    /// For each number, the object.
+    objects: Vec<u32>
+    /// For each number, the number of its dominator. Like in Shark it is not corrected when the
+    /// dominators above it change later, so it is not always the nearest.
+    dominators: Vec<u32>
+    priv steps: u64
+}
+
+/// How many steps up the dominators are made at most. Real heap dumps need about one for each
+/// object, but one can be built to need far more. Shark follows it to the end.
+priv const MAX_STEPS_UP: u64 = 4_294_967_296
+
+pub fn DominatorTree.new(object_count: u64) -> DominatorTree {
+    let tree = DominatorTree {
+        numbers: Vec.filled(object_count, 0u32)
+        objects: Vec.with_capacity(object_count + 1)
+        dominators: Vec.with_capacity(object_count + 1)
+        steps: 0
+    }
+    tree.objects.push(hprof.NONE)
+    tree.dominators.push(0)
+    tree
+}
+
+@inline
+pub fn DominatorTree.number_of(tree: DominatorTree, object: u32) -> u32 {
+    tree.numbers[object.to_u64()]
+}
+
+/// Adds an object that was just found through the one with the number `from`.
+@inline
+pub fn DominatorTree.add(mut tree: DominatorTree, object: u32, from: u32) {
+    tree.numbers[object.to_u64()] = tree.objects.len().to_u32()
+    tree.objects.push(object)
+    tree.dominators.push(from)
+}
+
+/// Takes note of another way to an object, from the one with the number `from`. Its dominator is
+/// then the nearest object that is above both ways.
+@inline
+pub fn DominatorTree.join(mut tree: DominatorTree, number: u32, from: u32) fails { heap.HeapError } {
+    let known = tree.dominators[number.to_u64()]
+    if known == 0 || known == from {
+        return
+    }
+    let other = from
+    let steps: u64 = 0
+    while known != other {
+        if known > other {
+            known = tree.dominators[known.to_u64()]
+        } else {
+            other = tree.dominators[other.to_u64()]
+        }
+        steps += 1
+    }
+    tree.dominators[number.to_u64()] = known
+    tree.steps += steps
+    if tree.steps > MAX_STEPS_UP {
+        fail .TooTangled
+    }
+}

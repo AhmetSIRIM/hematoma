@@ -1,0 +1,325 @@
+namespace paths
+
+/// Finds the references of an object in the order in which Shark follows them.
+///
+/// Reading each object from the file when the search comes to it, with or without a cache of file
+/// blocks, takes more than twice as long as reading all references at once.
+pub struct ReferenceReader {
+    matchers: ActiveMatchers
+    /// The place in the table of the matcher for new activities. Shark uses it on any device.
+    new_activities_matcher: u32
+    layouts: FieldLayouts
+    virtual_readers: VirtualReaders
+    locals: ThreadLocals
+    /// For each class, whether its instances are threads.
+    is_thread: Vec<bool>
+    thread_name: heap.FieldKey
+    /// The names of static fields that Shark skips.
+    skipped_statics: Vec<u32>
+    /// For each class of arrays, whether Shark skips the elements. `None` when not known yet.
+    skips_elements: Vec<Option<bool>>
+    list: ReferenceList
+    /// The first new activity of the last thread of an app that was read.
+    new_activities: Option<u32>
+    /// The entries that were read as the first new activity.
+    read_records: Vec<u32>
+    /// Set when objects are read for a second time, long after the search.
+    is_repeated: bool
+    /// The objects inside the collection that is being read, empty between two of them.
+    inside: ObjectSet
+    steps: u64
+}
+
+/// How many entries of collections are read at most. Real heap dumps need a few for each object,
+/// but collections that share their entries can need far more. Shark follows them to the end.
+priv const MAX_STEPS: u64 = 4_294_967_296
+
+pub fn ReferenceReader.new(mut heap: heap.Heap, matchers: [ReferenceMatcher], build: AndroidBuild) -> ReferenceReader needs { std.sys.Fs } fails { heap.HeapError } {
+    let skipped_statics: Vec<u32> = []
+    for name in [r"$staticOverhead", r"$classOverhead", "<resolved_references>"] {
+        if text_number(mut heap, name)? is .Some(number) {
+            skipped_statics.push(number)
+        }
+    }
+    let active = ActiveMatchers.new(mut heap, matchers, build)?
+    let layouts = FieldLayouts.new(mut heap)?
+    let list = ReferenceList.read(mut heap, mut layouts, active)?
+    ReferenceReader {
+        matchers: active
+        new_activities_matcher: new_activities_place(matchers)
+        layouts
+        virtual_readers: VirtualReaders.new(mut heap)?
+        locals: ThreadLocals.new(heap.index.roots)
+        is_thread: thread_classes(mut heap)?
+        thread_name: heap.key("java.lang.Thread", "name")?
+        skipped_statics: move skipped_statics
+        skips_elements: Vec.filled(heap.index.classes.len(), Option<bool>.None)
+        list
+        new_activities: .None
+        read_records: []
+        is_repeated: false
+        inside: ObjectSet.new(heap.index.objects.len())
+        steps: 0
+    }
+}
+
+priv fn new_activities_place(matchers: [ReferenceMatcher]) -> u32 {
+    for i in 0..matchers.len() {
+        if matchers[i].pattern is .InstanceField { class, field } {
+            if class == ACTIVITY_THREAD && field == NEW_ACTIVITIES {
+                return i.to_u32()
+            }
+        }
+    }
+    hprof.NONE
+}
+
+/// Whether each class is the thread class that Shark finds, or extends it.
+priv fn thread_classes(mut heap: heap.Heap) -> Vec<bool> needs { std.sys.Fs } fails { heap.HeapError } {
+    let count = heap.index.classes.len()
+    let is_thread = Vec.filled(count, false)
+    let .Some(thread) = heap.class_named(heap.name("java.lang.Thread")?) else { return is_thread }
+    let is_known = Vec.filled(count, false)
+    is_thread[thread.to_u64()] = true
+    is_known[thread.to_u64()] = true
+    let walked: Vec<u32> = []
+    for i in 0..count {
+        let next: Option<u32> = .Some(i.to_u32())
+        let answer = false
+        while next is .Some(class) {
+            if is_known[class.to_u64()] {
+                answer = is_thread[class.to_u64()]
+                break
+            }
+            is_known[class.to_u64()] = true
+            walked.push(class)
+            next = heap.index.classes.parent(class)
+        }
+        for class in walked {
+            is_thread[class.to_u64()] = answer
+        }
+        walked.clear()
+    }
+    is_thread
+}
+
+/// Whether the references of the object are just the entries that the list has for it.
+@inline
+pub fn ReferenceReader.is_plain(reader: ReferenceReader, heap: heap.Heap, object: u32) -> bool {
+    match heap.index.objects.kind(object) {
+        .Class => false
+        .PrimitiveArray | .ObjectArray => true
+        .Instance => {
+            let .Some(class) = heap.index.objects.class(object) else { return false }
+            reader.virtual_readers.by_class[class.to_u64()] == NO_READER && !reader.is_thread[class.to_u64()]
+        }
+    }
+}
+
+/// Whether the list has the references of the object. It does not have those of a broken one.
+@inline
+pub fn ReferenceReader.is_readable(reader: ReferenceReader, object: u32) -> bool {
+    reader.list.entry(object, 0) != BROKEN_ENTRY
+}
+
+/// Calls `follow` with each reference of the object.
+pub fn ReferenceReader.read<E>(mut reader: ReferenceReader, mut heap: heap.Heap, object: u32, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
+    match heap.index.objects.kind(object) {
+        .Class => reader.read_statics<E>(heap, heap.class_of(object)?, follow)?
+        .PrimitiveArray => {}
+        .ObjectArray => reader.read_elements<E>(mut heap, object, follow)?
+        .Instance => {
+            let class = heap.class_of(object)?
+            if reader.is_thread[class.to_u64()] && reader.locals.number_of(heap.id(object)) is .Some(thread) {
+                reader.read_locals<E>(mut heap, object, thread, follow)?
+                reader.read_fields<E>(mut heap, object, follow)?
+            } else if reader.virtual_readers.of(class) is .Some(virtual_reader) {
+                if virtual_reader.keeps_fields() {
+                    reader.read_virtual<E>(mut heap, object, virtual_reader, follow)?
+                    reader.read_fields<E>(mut heap, object, follow)?
+                } else {
+                    reader.read_collection<E>(mut heap, object, virtual_reader, follow)?
+                }
+            } else {
+                reader.read_fields<E>(mut heap, object, follow)?
+            }
+        }
+    }
+}
+
+priv fn ReferenceReader.read_statics<E>(reader: ReferenceReader, heap: heap.Heap, class: u32, follow: Reference -> () fails E) fails { heap.HeapError, E } {
+    let .Some(class_name) = heap.index.classes.name(class) else { fail .NoName(heap.index.classes.id(class)) }
+    let matchers = reader.matchers.static_fields.get_cloned(class_name) ?? []
+    for field in heap.index.classes.statics(class) {
+        let value = heap.Value { bits: field.bits, value_type: field.value_type }
+        if value.as_id().is_none() {
+            continue
+        }
+        if field.name == hprof.NONE {
+            fail .NoName(heap.index.classes.id(class))
+        }
+        if reader.skipped_statics.contains(field.name) {
+            continue
+        }
+        let matcher = if (matchers.find_index { m => m.field == field.name }) is .Some(i) { Option<u32>.Some(matchers[i].matcher) } else { Option<u32>.None }
+        if matcher == .Some(hprof.NONE) {
+            continue
+        }
+        if heap.target(value)? is .Some(target) {
+            follow(Reference {
+                object: target
+                is_low_priority: matcher.is_some()
+                is_leaf: false
+                origin: .StaticField { declaring: class, name: field.name, matcher: matcher ?? hprof.NONE }
+            })?
+        }
+    }
+}
+
+/// Follows the fields of an instance one by one.
+priv fn ReferenceReader.read_fields<E>(mut reader: ReferenceReader, mut heap: heap.Heap, instance: u32, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
+    let layout = reader.layouts.of(heap, reader.matchers, heap.class_of(instance)?)?
+    if layout.count == 0 {
+        return
+    }
+    let len_at = heap.index.objects.position(instance) + 2 * heap.index.header.id_size + 4
+    let is_listed = reader.is_readable(instance)
+    if !is_listed && number_at(mut heap.file, len_at)? < layout.needed_len.to_u64() {
+        fail .ShortInstance(heap.id(instance))
+    }
+    for i in 0..layout.count.to_u64() {
+        let field = reader.layouts.fields[layout.first.to_u64() + i]
+        let entry = if is_listed { reader.list.entry(instance, i) } else { MISSING_ENTRY }
+        if entry == NULL_ENTRY {
+            continue
+        }
+        let target = Option<u32>.Some(entry)
+        if entry == MISSING_ENTRY {
+            target = heap.target(heap.value_at(len_at + 4 + field.offset.to_u64(), .Reference)?)?
+        }
+        if target is .Some(object) {
+            follow(Reference {
+                object
+                is_low_priority: field.matcher != hprof.NONE
+                is_leaf: false
+                origin: .InstanceField { declaring: field.declaring, name: field.name, matcher: field.matcher }
+            })?
+        }
+    }
+}
+
+/// Follows the elements of an object array. Like in Shark, null and objects that are not in the
+/// heap dump are left out, and the others are numbered without them.
+priv fn ReferenceReader.read_elements<E>(mut reader: ReferenceReader, mut heap: heap.Heap, array: u32, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
+    let class = heap.class_of(array)?
+    if reader.skips_elements_of(mut heap, class)? {
+        return
+    }
+    let count: u64 = 0
+    for at in reader.list.start(array)..reader.list.end(array) {
+        let target = reader.list.entries[at]
+        if target < MISSING_ENTRY {
+            follow(Reference { object: target, is_low_priority: false, is_leaf: false, origin: .Entry { class, name: .Index(count) } })?
+            count += 1
+        }
+    }
+}
+
+/// Whether the arrays of this class hold wrapped values, such as `Integer[]`.
+@inline
+pub fn ReferenceReader.skips_elements_of(mut reader: ReferenceReader, mut heap: heap.Heap, class: u32) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
+    if reader.skips_elements[class.to_u64()] is .Some(known) {
+        return known
+    }
+    let answer = is_wrapper_array(heap.class_name(class)?)
+    reader.skips_elements[class.to_u64()] = .Some(answer)
+    answer
+}
+
+priv fn is_wrapper_array(class_name: str) -> bool {
+    for wrapper in WRAPPER_CLASSES {
+        if class_name.len() == wrapper.len() + 2 && class_name.starts_with(wrapper) && class_name.ends_with("[]") {
+            return true
+        }
+    }
+    false
+}
+
+/// Follows the objects on the stack of a running thread.
+priv fn ReferenceReader.read_locals<E>(mut reader: ReferenceReader, mut heap: heap.Heap, object: u32, thread: u32, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
+    let class = heap.class_of(object)?
+    let matcher = hprof.NONE
+    if heap.get(object, reader.thread_name)? is .Some(value) && heap.string(value)? is .Some(name) {
+        for local in reader.matchers.java_locals {
+            if local.0 == name {
+                if local.1 == hprof.NONE {
+                    return
+                }
+                matcher = local.1
+            }
+        }
+    }
+    let (first, end) = reader.locals.frames_of(thread)
+    for i in first..end {
+        reader.count_steps(1)?
+        let root = heap.index.roots.at(reader.locals.frames[i] & 0xffff_ffff)
+        let .Some(target) = heap.index.objects.find(root.id) else { fail .NoObject(root.id) }
+        follow(Reference { object: target, is_low_priority: true, is_leaf: false, origin: .Local { class, matcher } })?
+    }
+}
+
+pub fn ReferenceReader.count_steps(mut reader: ReferenceReader, steps: u64) fails { heap.HeapError } {
+    reader.steps += steps
+    if reader.steps > MAX_STEPS {
+        fail .TooTangled
+    }
+}
+
+/// Follows the elements of a collection, and then all other objects that it is made of. Those are
+/// leaves right below the collection, so that they count for its size but no path leads through
+/// them.
+priv fn ReferenceReader.read_collection<E>(mut reader: ReferenceReader, mut heap: heap.Heap, collection: u32, virtual_reader: VirtualReader, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
+    let inside = std.mem.take(mut reader.inside)
+    let elements: Vec<u32> = [collection]
+    let _ = inside.insert(collection)
+    reader.read_virtual<E>(mut heap, collection, virtual_reader) { reference =>
+        if inside.insert(reference.object) {
+            elements.push(reference.object)
+        }
+        follow(reference)?
+    }?
+    let parts: Vec<Reference> = []
+    reader.add_parts(mut heap, collection, mut inside, mut parts)?
+    let next: u64 = 0
+    while next < parts.len() {
+        let part = parts[next]
+        next += 1
+        reader.add_parts(mut heap, part.object, mut inside, mut parts)?
+        follow(Reference { is_leaf: true, ..part })?
+    }
+    for element in elements {
+        inside.remove(element)
+    }
+    for part in parts {
+        inside.remove(part.object)
+    }
+    reader.inside = move inside
+}
+
+/// Adds what the object leads to, except for what is in `inside` already.
+priv fn ReferenceReader.add_parts(mut reader: ReferenceReader, mut heap: heap.Heap, object: u32, mut inside: ObjectSet, mut parts: Vec<Reference>) needs { std.sys.Fs } fails { heap.HeapError } {
+    reader.count_steps(1 + reader.list.end(object) - reader.list.start(object))?
+    match heap.index.objects.kind(object) {
+        .Instance => reader.read_fields<heap.HeapError>(mut heap, object) { reference =>
+            if inside.insert(reference.object) {
+                parts.push(reference)
+            }
+        }?
+        .ObjectArray => reader.read_elements<heap.HeapError>(mut heap, object) { reference =>
+            if inside.insert(reference.object) {
+                parts.push(reference)
+            }
+        }?
+        .Class | .PrimitiveArray => {}
+    }
+}

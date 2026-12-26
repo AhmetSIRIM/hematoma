@@ -1,0 +1,305 @@
+namespace paths
+
+const HASH_ENTRY: str = r"java.util.HashMap$Node"
+const OLD_HASH_ENTRY: str = r"java.util.HashMap$HashMapEntry"
+const WEAK_ENTRY: str = r"java.util.WeakHashMap$Entry"
+
+/// A phone with the maps and sets of OpenJDK.
+fn map_sample(id_size: u64) -> heap.SampleHeap {
+    let sample = phone_sample(id_size)
+    let _ = sample.class(HASH_ENTRY, OBJECT, [("key", REFERENCE), ("value", REFERENCE), ("next", REFERENCE)])
+    let _ = sample.class("java.util.HashMap", OBJECT, [("table", REFERENCE), ("loadFactor", INT)])
+    let _ = sample.class("java.util.LinkedHashMap", "java.util.HashMap", [("header", REFERENCE)])
+    let _ = sample.class("java.util.HashSet", OBJECT, [("map", REFERENCE)])
+    sample
+}
+
+/// A map with one chain of entries.
+fn map_of(mut sample: heap.SampleHeap, class: str, entry_class: str, entries: Vec<(u64, u64)>) -> u64 {
+    let next: u64 = 0
+    for i in 0..entries.len() {
+        let last = entries[entries.len() - 1 - i]
+        next = sample.instance(entry_class, [("key", last.0), ("value", last.1), ("next", next)])
+    }
+    let table = sample.object_array(ARRAY, [0, next, 0])
+    sample.instance(class, [("table", table)])
+}
+
+test "the values of a map are named by their keys" {
+    for id_size in [4u64, 8] {
+        let sample = map_sample(id_size)
+        let text = sample.string("k")
+        let other = item(mut sample)
+        let leaks = [item(mut sample), item(mut sample), item(mut sample), item(mut sample), item(mut sample)]
+        let class = sample.class_id("p.Item")
+        let map = map_of(mut sample, "java.util.LinkedHashMap", HASH_ENTRY, [(text, leaks[0]), (other, leaks[1]), (class, leaks[2]), (0, leaks[3]), (leaks[4], 0)])
+        hold(mut sample, map)
+        assert path_from_holder(sample, leaks[0])? == "it -> java.util.LinkedHashMap[\"k\"]"
+        assert path_from_holder(sample, leaks[1])? == "it -> java.util.LinkedHashMap[instance @$other of p.Item]"
+        assert path_from_holder(sample, leaks[2])? == "it -> java.util.LinkedHashMap[class p.Item]"
+        assert path_from_holder(sample, leaks[3])? == "it -> java.util.LinkedHashMap[null]"
+        assert path_from_holder(sample, leaks[4])? == "it -> java.util.LinkedHashMap[key()]"
+    }
+}
+
+test "a class that extends a collection is read field by field" {
+    let sample = map_sample(4)
+    let _ = sample.class("p.Cache", "java.util.HashMap", [])
+    let leak = item(mut sample)
+    let map = map_of(mut sample, "p.Cache", HASH_ENTRY, [(0, leak)])
+    hold(mut sample, map)
+    assert path_from_holder(sample, leak)? == r"it -> java.util.HashMap.table -> java.lang.Object[][0] -> java.util.HashMap$Node.value"
+}
+
+test "a set leads to its elements" {
+    let sample = map_sample(4)
+    let leak = item(mut sample)
+    let map = map_of(mut sample, "java.util.HashMap", HASH_ENTRY, [(0, 0), (leak, 0)])
+    let set = sample.instance("java.util.HashSet", [("map", map)])
+    let empty = sample.instance("java.util.HashSet", [])
+    hold(mut sample, sample.instance("p.Pair", [("a", empty), ("b", set)]))
+    assert path_from_holder(sample, leak)? == "it -> p.Pair.b -> java.util.HashSet[element()]"
+}
+
+test "what else a collection is made of is held by it, but leads nowhere" {
+    let sample = map_sample(4)
+    let lost = item(mut sample)
+    let inside = sample.instance("p.Pair", [("a", lost)])
+    let deeper = sample.instance("p.Pair", [("b", inside)])
+    hold(mut sample, sample.instance("java.util.LinkedHashMap", [("header", deeper)]))
+    assert path_from_holder(sample, inside)? == "it -> p.Pair.b"
+    assert path_from_holder(sample, lost)? == "it -> p.Pair.a"
+    assert path_texts(sample, [deeper])? == ["StickyClass -> static p.Holder.it -> java.util.LinkedHashMap.header"]
+}
+
+/// A map holds an animator, and only the animator leads to the leaking object.
+fn hidden_animator() -> (heap.SampleHeap, u64, u64, u64) {
+    let sample = map_sample(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("java.lang.ref.WeakReference", "java.lang.ref.Reference", [])
+    let _ = sample.class("android.animation.ObjectAnimator", OBJECT, [("mTarget", REFERENCE)])
+    let leak = item(mut sample)
+    let weak = sample.instance("java.lang.ref.WeakReference", [("referent", leak)])
+    let animator = sample.instance("android.animation.ObjectAnimator", [("mTarget", weak)])
+    let map = sample.instance("java.util.LinkedHashMap", [("header", animator)])
+    (move sample, map, animator, leak)
+}
+
+test "a part of a collection leads on only when something else led to it before" {
+    let (sample, map, animator, leak) = hidden_animator()
+    hold(mut sample, sample.instance("p.Pair", [("a", map), ("b", animator)]))
+    assert path_from_holder(sample, leak)? == "it -> p.Pair.b -> android.animation.ObjectAnimator.mTarget"
+
+    let (late, late_map, late_animator, late_leak) = hidden_animator()
+    let detour = late.instance("p.Pair", [("a", late.instance("p.Pair", [("a", late_animator)]))])
+    hold(mut late, late.instance("p.Pair", [("a", late_map), ("b", detour)]))
+    assert path_from_holder(late, late_leak)? == "unreachable"
+}
+
+test "the concurrent map has fields with other names" {
+    let sample = phone_sample(8)
+    let node = r"java.util.concurrent.ConcurrentHashMap$Node"
+    let _ = sample.class(node, OBJECT, [("key", REFERENCE), ("val", REFERENCE), ("next", REFERENCE)])
+    let _ = sample.class("java.util.concurrent.ConcurrentHashMap", OBJECT, [("table", REFERENCE)])
+    let leak = item(mut sample)
+    let key = sample.string("k")
+    let last = sample.instance(node, [("key", key), ("val", leak)])
+    let table = sample.object_array(ARRAY, [sample.instance(node, [("next", last)])])
+    hold(mut sample, sample.instance("java.util.concurrent.ConcurrentHashMap", [("table", table)]))
+    assert path_from_holder(sample, leak)? == "it -> java.util.concurrent.ConcurrentHashMap[\"k\"]"
+}
+
+/// The leaking object is a value in a weak map with this key.
+fn weak_map_path(key_kind: str) -> str fails { std.sys.IoError, heap.HeapError } {
+    let sample = phone_sample(4)
+    let null_key = item(mut sample)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("java.lang.ref.WeakReference", "java.lang.ref.Reference", [])
+    let _ = sample.class(WEAK_ENTRY, "java.lang.ref.WeakReference", [("value", REFERENCE), ("next", REFERENCE)])
+    let _ = sample.class_with_statics("java.util.WeakHashMap", OBJECT, [("table", REFERENCE)], [("NULL_KEY", REFERENCE, null_key)])
+    let leak = item(mut sample)
+    let key = match key_kind {
+        "text" => sample.string("k")
+        "null" => null_key
+        _ => 0
+    }
+    let entry = sample.instance(WEAK_ENTRY, [("referent", key), ("value", leak)])
+    let table = sample.object_array(ARRAY, [entry])
+    hold(mut sample, sample.instance("java.util.WeakHashMap", [("table", table)]))
+    path_from_holder(sample, leak)?
+}
+
+test "a weak map leads to its values as long as their key is there" {
+    assert weak_map_path("text")? == "it -> java.util.WeakHashMap[\"k\"]"
+    assert weak_map_path("null")? == "it -> java.util.WeakHashMap[null]"
+    // The value is still a part of the map.
+    assert weak_map_path("gone")? == r"it -> java.util.WeakHashMap$Entry.value"
+}
+
+test "lists number their elements with the nulls between them" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.util.ArrayList", OBJECT, [("elementData", REFERENCE), ("size", INT)])
+    let _ = sample.class("java.util.concurrent.CopyOnWriteArrayList", OBJECT, [("array", REFERENCE)])
+    let leak = item(mut sample)
+    let last = item(mut sample)
+    let elements = sample.object_array(ARRAY, [0, 0, leak, last])
+    let list = sample.instance("java.util.ArrayList", [("elementData", elements), ("size", 3)])
+    let empty = sample.instance("java.util.ArrayList", [("elementData", 0), ("size", 0)])
+    hold(mut sample, sample.instance("p.Pair", [("a", empty), ("b", list)]))
+    assert path_from_holder(sample, leak)? == "it -> p.Pair.b -> java.util.ArrayList[2]"
+    // Behind the size is a part of the list, and an array is numbered without nulls.
+    assert path_from_holder(sample, last)? == "it -> p.Pair.b -> java.lang.Object[][1]"
+
+    let shared = sample.instance("java.util.concurrent.CopyOnWriteArrayList", [("array", elements)])
+    let _ = sample.class_with_statics("a.First", OBJECT, [], [("it", REFERENCE, shared)])
+    assert path_texts(sample, [last])? == ["StickyClass -> static a.First.it -> java.util.concurrent.CopyOnWriteArrayList[3]"]
+}
+
+test "a linked list ends where it comes back" {
+    let sample = phone_sample(4)
+    let node = r"java.util.LinkedList$Node"
+    let _ = sample.class(node, OBJECT, [("item", REFERENCE), ("next", REFERENCE)])
+    let _ = sample.class("java.util.LinkedList", OBJECT, [("first", REFERENCE)])
+    let leak = item(mut sample)
+    let first = sample.next_id()
+    let second = sample.next_id()
+    let third = sample.next_id()
+    sample.instance_with_id(first, node, [("next", second)])
+    sample.instance_with_id(second, node, [("next", third)])
+    sample.instance_with_id(third, node, [("item", leak), ("next", second)])
+    hold(mut sample, sample.instance("java.util.LinkedList", [("first", first)]))
+    assert path_from_holder(sample, leak)? == "it -> java.util.LinkedList[2]"
+}
+
+test "a chain of entries that comes back ends the map" {
+    let sample = map_sample(4)
+    let leak = item(mut sample)
+    let first = sample.next_id()
+    let second = sample.next_id()
+    sample.instance_with_id(first, HASH_ENTRY, [("next", second)])
+    sample.instance_with_id(second, HASH_ENTRY, [("value", leak), ("next", first)])
+    let table = sample.object_array(ARRAY, [first])
+    hold(mut sample, sample.instance("java.util.HashMap", [("table", table)]))
+    assert path_from_holder(sample, leak)? == "it -> java.util.HashMap[null]"
+}
+
+test "Android's own collections" {
+    let sample = phone_sample(4)
+    let entry = r"androidx.arch.core.internal.SafeIterableMap$Entry"
+    let _ = sample.class("android.util.ArraySet", OBJECT, [("mArray", REFERENCE)])
+    let _ = sample.class(entry, OBJECT, [("mKey", REFERENCE), ("mValue", REFERENCE), ("mNext", REFERENCE)])
+    let _ = sample.class("androidx.arch.core.internal.SafeIterableMap", OBJECT, [("mStart", REFERENCE)])
+    let _ = sample.class("androidx.arch.core.internal.FastSafeIterableMap", "androidx.arch.core.internal.SafeIterableMap", [])
+    let element = item(mut sample)
+    let value = item(mut sample)
+    let set = sample.instance("android.util.ArraySet", [("mArray", sample.object_array(ARRAY, [0, element]))])
+    let key = sample.string("k")
+    let last = sample.instance(entry, [("mKey", key), ("mValue", value)])
+    let start = sample.instance(entry, [("mNext", last)])
+    let map = sample.instance("androidx.arch.core.internal.FastSafeIterableMap", [("mStart", start)])
+    hold(mut sample, sample.instance("p.Pair", [("a", set), ("b", map)]))
+    assert path_from_holder(sample, element)? == "it -> p.Pair.a -> android.util.ArraySet[element()]"
+    assert path_from_holder(sample, value)? == "it -> p.Pair.b -> androidx.arch.core.internal.FastSafeIterableMap[\"k\"]"
+}
+
+test "messages are numbered in their queue" {
+    let sample = phone_sample(4)
+    let _ = sample.class("android.os.Message", OBJECT, [("next", REFERENCE)])
+    let _ = sample.class("android.os.MessageQueue", OBJECT, [("mMessages", REFERENCE), ("other", REFERENCE)])
+    let last = sample.instance("android.os.Message", [])
+    let first = sample.instance("android.os.Message", [("next", last)])
+    let other = item(mut sample)
+    hold(mut sample, sample.instance("android.os.MessageQueue", [("mMessages", first), ("other", other)]))
+    assert path_from_holder(sample, last)? == "it -> android.os.MessageQueue[1]"
+    assert path_from_holder(sample, other)? == "it -> android.os.MessageQueue.other"
+}
+
+test "an animator leads to its target through the weak reference" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("java.lang.ref.WeakReference", "java.lang.ref.Reference", [])
+    let _ = sample.class("android.animation.ObjectAnimator", OBJECT, [("mTarget", REFERENCE)])
+    let leak = item(mut sample)
+    let weak = sample.instance("java.lang.ref.WeakReference", [("referent", leak)])
+    hold(mut sample, sample.instance("android.animation.ObjectAnimator", [("mTarget", weak)]))
+    assert path_from_holder(sample, leak)? == "it -> android.animation.ObjectAnimator.mTarget"
+}
+
+test "new activities hang on the thread of the app until it is idle" {
+    let sample = phone_sample(4)
+    let record = r"android.app.ActivityThread$ActivityClientRecord"
+    let _ = sample.class("android.app.Activity", OBJECT, [("mDestroyed", BOOLEAN)])
+    let _ = sample.class("android.app.ActivityThread", OBJECT, [("mNewActivities", REFERENCE)])
+    let _ = sample.class(record, OBJECT, [("activity", REFERENCE), ("nextIdle", REFERENCE)])
+    let leak = sample.instance("android.app.Activity", [("mDestroyed", 1)])
+    let alive = sample.instance("android.app.Activity", [("mDestroyed", 0)])
+    let last = sample.instance(record, [("activity", leak)])
+    let first = sample.instance(record, [("activity", alive), ("nextIdle", last)])
+    hold(mut sample, sample.instance("android.app.ActivityThread", [("mNewActivities", first)]))
+    assert path_from_holder(sample, leak)? == "it -> android.app.ActivityThread.mNewActivities? -> $record[1]"
+    assert path_from_holder(sample, alive)? == "it -> android.app.ActivityThread.mNewActivities? -> $record.activity"
+}
+
+test "the collections of Apache Harmony" {
+    let sample = phone_sample(4)
+    let link = r"java.util.LinkedList$Link"
+    let _ = sample.class(link, OBJECT, [("data", REFERENCE), ("next", REFERENCE)])
+    let _ = sample.class("java.util.LinkedList", OBJECT, [("voidLink", REFERENCE)])
+    let _ = sample.class("java.util.ArrayList", OBJECT, [("array", REFERENCE), ("size", INT)])
+    let _ = sample.class("java.util.concurrent.CopyOnWriteArrayList", OBJECT, [("elements", REFERENCE)])
+    let _ = sample.class(OLD_HASH_ENTRY, OBJECT, [("key", REFERENCE), ("value", REFERENCE), ("next", REFERENCE)])
+    let _ = sample.class("java.util.HashMap", OBJECT, [("table", REFERENCE), ("entryForNullKey", REFERENCE)])
+    let _ = sample.class("java.util.HashSet", OBJECT, [("backingMap", REFERENCE)])
+    let leaks = [item(mut sample) for _ in 0..5u64]
+    let head = sample.next_id()
+    let element = sample.instance(link, [("data", leaks[0]), ("next", head)])
+    sample.instance_with_id(head, link, [("next", element)])
+    let linked = sample.instance("java.util.LinkedList", [("voidLink", head)])
+    let list = sample.instance("java.util.ArrayList", [("array", sample.object_array(ARRAY, [leaks[1]])), ("size", 1)])
+    let shared = sample.instance("java.util.concurrent.CopyOnWriteArrayList", [("elements", sample.object_array(ARRAY, [leaks[2]]))])
+    let key = sample.string("k")
+    let map = map_of(mut sample, "java.util.HashMap", OLD_HASH_ENTRY, [(key, leaks[3])])
+    let set = sample.instance("java.util.HashSet", [("backingMap", map_of(mut sample, "java.util.HashMap", OLD_HASH_ENTRY, [(leaks[4], 0)]))])
+    hold(mut sample, sample.object_array(ARRAY, [linked, list, shared, map, set]))
+    assert path_texts(sample, leaks)? == [
+        "StickyClass -> static p.Holder.it -> java.lang.Object[][0] -> java.util.LinkedList[1]"
+        "StickyClass -> static p.Holder.it -> java.lang.Object[][1] -> java.util.ArrayList[0]"
+        "StickyClass -> static p.Holder.it -> java.lang.Object[][2] -> java.util.concurrent.CopyOnWriteArrayList[0]"
+        "StickyClass -> static p.Holder.it -> java.lang.Object[][3] -> java.util.HashMap[\"k\"]"
+        "StickyClass -> static p.Holder.it -> java.lang.Object[][4] -> java.util.HashSet[element()]"
+    ]
+}
+
+test "a weak map of Apache Harmony marks the null key" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class(WEAK_ENTRY, "java.lang.ref.Reference", [("value", REFERENCE), ("next", REFERENCE), ("isNull", BOOLEAN)])
+    let _ = sample.class("java.util.WeakHashMap", OBJECT, [("elementData", REFERENCE)])
+    let leak = item(mut sample)
+    let entry = sample.instance(WEAK_ENTRY, [("value", leak), ("isNull", 1)])
+    hold(mut sample, sample.instance("java.util.WeakHashMap", [("elementData", sample.object_array(ARRAY, [entry]))]))
+    assert path_from_holder(sample, leak)? == "it -> java.util.WeakHashMap[null]"
+}
+
+test "a collection that is not built as it should be ends the search" {
+    let list = phone_sample(4)
+    let _ = list.class("java.util.ArrayList", OBJECT, [("elementData", REFERENCE), ("size", INT)])
+    let elements = list.object_array(ARRAY, [])
+    hold(mut list, list.instance("java.util.ArrayList", [("elementData", elements), ("size", 0xffff_ffff)]))
+    assert failure(list)?.contains("java.util.ArrayList.size")
+
+    let set = phone_sample(4)
+    let _ = set.class("android.util.ArraySet", OBJECT, [("mArray", REFERENCE)])
+    hold(mut set, set.instance("android.util.ArraySet", []))
+    assert failure(set)?.contains("android.util.ArraySet.mArray")
+
+    let old_set = phone_sample(4)
+    let _ = old_set.class("java.util.HashSet", OBJECT, [("backingMap", REFERENCE)])
+    hold(mut old_set, old_set.instance("java.util.HashSet", []))
+    assert failure(old_set)?.contains("java.util.HashSet.backingMap")
+
+    let map = map_sample(4)
+    let class = map.class_id("p.Item")
+    hold(mut map, map.instance("java.util.HashMap", [("table", map.object_array(ARRAY, [class]))]))
+    assert failure(map)?.contains("not an entry")
+}

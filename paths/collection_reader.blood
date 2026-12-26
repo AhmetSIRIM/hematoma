@@ -1,0 +1,290 @@
+namespace paths
+
+/// Notices when a chain of objects comes back to where it was. Shark would follow it forever.
+@derive(Copy)
+priv struct LoopWatch {
+    /// An object of the chain. It moves on after 1, 2, 4 and so on steps, so at some point it is
+    /// inside the loop and few enough steps behind.
+    mark: u32
+    steps_left: u64
+    distance: u64
+}
+
+priv fn LoopWatch.from(first: u32) -> LoopWatch {
+    LoopWatch { mark: first, steps_left: 1, distance: 1 }
+}
+
+priv fn LoopWatch.is_back(mut watch: LoopWatch, object: u32) -> bool {
+    if object == watch.mark {
+        return true
+    }
+    watch.steps_left -= 1
+    if watch.steps_left == 0 {
+        watch.distance *= 2
+        watch.steps_left = watch.distance
+        watch.mark = object
+    }
+    false
+}
+
+/// The elements of an object array.
+@derive(Copy)
+priv struct Slots {
+    array: u32
+    /// How many slots there are, without the nulls at the end.
+    len: u64
+}
+
+/// Follows what the virtual reader finds in the instance.
+pub fn ReferenceReader.read_virtual<E>(mut reader: ReferenceReader, mut heap: heap.Heap, instance: u32, virtual_reader: VirtualReader, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
+    let class = heap.class_of(instance)?
+    match virtual_reader {
+        .NewActivities(list) => {
+            let .Some(record) = reader.target_of(mut heap, instance, list)? else { return }
+            reader.new_activities = .Some(record)
+            let .Some(place) = heap.place(class, list)? else { return }
+            follow(Reference {
+                object: record
+                is_low_priority: false
+                is_leaf: false
+                origin: .InstanceField { declaring: class, name: place.name, matcher: reader.new_activities_matcher }
+            })?
+        }
+        .ActivityRecord { next, activity, destroyed } => {
+            if reader.is_repeated {
+                if !reader.read_records.contains(instance) {
+                    return
+                }
+            } else if reader.new_activities == .Some(instance) {
+                reader.read_records.push(instance)
+            } else {
+                return
+            }
+            let node: Option<u32> = .Some(instance)
+            let watch = LoopWatch.from(instance)
+            let i: u64 = 0
+            while node is .Some(record) {
+                if reader.instance_of(mut heap, record, activity)? is .Some(found) {
+                    if heap.is_true(found, destroyed)? {
+                        follow(entry(found, class, .Index(i)))?
+                    }
+                }
+                i += 1
+                node = reader.next_of(mut heap, record, next, mut watch)?
+            }
+        }
+        .MessageQueue { first, next } => {
+            let node = reader.instance_of(mut heap, instance, first)?
+            let watch = LoopWatch.from(node ?? 0)
+            let i: u64 = 0
+            while node is .Some(message) {
+                follow(entry(message, class, .Index(i)))?
+                i += 1
+                node = reader.next_of(mut heap, message, next, mut watch)?
+            }
+        }
+        .Animator { target, referent, weak_reference } => {
+            let .Some(place) = heap.place(class, target)? else { return }
+            let .Some(holder) = reader.instance_of(mut heap, instance, target)? else { return }
+            if heap.class_of(holder)? != weak_reference {
+                return
+            }
+            let .Some(found) = reader.target_of(mut heap, holder, referent)? else { return }
+            follow(Reference {
+                object: found
+                is_low_priority: true
+                is_leaf: false
+                origin: .InstanceField { declaring: class, name: place.name, matcher: hprof.NONE }
+            })?
+        }
+        .LinkedMap { first, next, key, value } => {
+            let node = reader.instance_of(mut heap, instance, first)?
+            let watch = LoopWatch.from(node ?? 0)
+            while node is .Some(found) {
+                reader.read_entry<E>(mut heap, found, class, key, value, follow)?
+                node = reader.next_of(mut heap, found, next, mut watch)?
+            }
+        }
+        .ArraySet(array) => {
+            let .Some(slots) = reader.slots_of(mut heap, instance, array)? else { fail heap.wrong_field(instance, array, "a reference to an array") }
+            for i in 0..slots.len {
+                if reader.slot(mut heap, slots, i)? is .Some(element) {
+                    follow(entry(element, class, .Element))?
+                }
+            }
+        }
+        .LinkedList { first, next, item } => {
+            let node = reader.instance_of(mut heap, instance, first)?
+            let watch = LoopWatch.from(node ?? 0)
+            let i: u64 = 0
+            while node is .Some(found) {
+                if reader.target_of(mut heap, found, item)? is .Some(element) {
+                    follow(entry(element, class, .Index(i)))?
+                }
+                i += 1
+                node = reader.next_of(mut heap, found, next, mut watch)?
+            }
+        }
+        .ArrayList { array, size } => {
+            let .Some(slots) = reader.slots_of(mut heap, instance, array)? else { return }
+            let used = heap.need_int(instance, size)?
+            if used < 0 {
+                fail heap.wrong_field(instance, size, "a size")
+            }
+            reader.read_slots<E>(mut heap, Slots { len: std.num.min(slots.len, used.to_u64()), ..slots }, class, follow)?
+        }
+        .CopyOnWriteList(array) => {
+            let .Some(slots) = reader.slots_of(mut heap, instance, array)? else { return }
+            reader.read_slots<E>(mut heap, slots, class, follow)?
+        }
+        .HashMap { table, next, key, value } => {
+            let .Some(slots) = reader.slots_of(mut heap, instance, table)? else { return }
+            for i in 0..slots.len {
+                let node = reader.first_node(mut heap, slots, i)?
+                let watch = LoopWatch.from(node ?? 0)
+                while node is .Some(found) {
+                    reader.read_entry<E>(mut heap, found, class, key, value, follow)?
+                    node = reader.next_of(mut heap, found, next, mut watch)?
+                }
+            }
+        }
+        .HashSet { map, table, next, key, needs_map } => {
+            let .Some(inner) = reader.instance_of(mut heap, instance, map)? else {
+                if needs_map {
+                    fail heap.wrong_field(instance, map, "a reference to an instance")
+                }
+                return
+            }
+            let .Some(slots) = reader.slots_of(mut heap, inner, table)? else { return }
+            for i in 0..slots.len {
+                let node = reader.first_node(mut heap, slots, i)?
+                let watch = LoopWatch.from(node ?? 0)
+                while node is .Some(found) {
+                    if reader.target_of(mut heap, found, key)? is .Some(element) {
+                        follow(entry(element, class, .Element))?
+                    }
+                    node = reader.next_of(mut heap, found, next, mut watch)?
+                }
+            }
+        }
+        .WeakHashMap { table, next, value, referent, null_key } => {
+            let .Some(slots) = reader.slots_of(mut heap, instance, table)? else { return }
+            for i in 0..slots.len {
+                let node = reader.first_node(mut heap, slots, i)?
+                let watch = LoopWatch.from(node ?? 0)
+                while node is .Some(found) {
+                    let key = heap.need(found, referent)?
+                    let is_null = match null_key {
+                        .IsObject(id) => key.bits == id
+                        .IsMarked(field) => heap.is_true(found, field)?
+                    }
+                    // A key that is gone makes Shark skip the value.
+                    if is_null || !key.is_null() {
+                        if reader.target_of(mut heap, found, value)? is .Some(element) {
+                            follow(entry(element, class, .ValueOf(if is_null { .None } else { heap.target(key)? })))?
+                        }
+                    }
+                    node = reader.next_of(mut heap, found, next, mut watch)?
+                }
+            }
+        }
+    }
+}
+
+priv fn entry(object: u32, class: u32, name: EntryName) -> Reference {
+    Reference { object, is_low_priority: false, is_leaf: false, origin: .Entry { class, name } }
+}
+
+/// Follows the key and the value of an entry of a map.
+priv fn ReferenceReader.read_entry<E>(mut reader: ReferenceReader, mut heap: heap.Heap, node: u32, class: u32, key: heap.FieldKey, value: heap.FieldKey, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
+    let found_key = reader.target_of(mut heap, node, key)?
+    if found_key is .Some(object) {
+        follow(entry(object, class, .Key))?
+    }
+    if reader.target_of(mut heap, node, value)? is .Some(object) {
+        follow(entry(object, class, .ValueOf(found_key)))?
+    }
+}
+
+/// Follows the elements of a list. Unlike the elements of an array they are numbered with the
+/// nulls between them.
+priv fn ReferenceReader.read_slots<E>(mut reader: ReferenceReader, mut heap: heap.Heap, slots: Slots, class: u32, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
+    for i in 0..slots.len {
+        if reader.slot(mut heap, slots, i)? is .Some(element) {
+            follow(entry(element, class, .Index(i)))?
+        }
+    }
+}
+
+/// Where a field of the instance leads, or `None` for null. Fails when there is no such field.
+priv fn ReferenceReader.target_of(mut reader: ReferenceReader, mut heap: heap.Heap, instance: u32, key: heap.FieldKey) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    if reader.entry_of_field(mut heap, instance, key)? is .Some(entry) {
+        return if entry == NULL_ENTRY { .None } else { .Some(entry) }
+    }
+    let value = heap.need(instance, key)?
+    heap.target(value)?
+}
+
+/// What the list holds for a field, or `None` when it holds nothing or no object of the heap dump.
+priv fn ReferenceReader.entry_of_field(mut reader: ReferenceReader, mut heap: heap.Heap, instance: u32, key: heap.FieldKey) -> Option<u32> fails { heap.HeapError } {
+    let class = heap.class_of(instance)?
+    let .Some(place) = heap.place(class, key)? else { return .None }
+    if !reader.is_readable(instance) {
+        return .None
+    }
+    let layout = reader.layouts.of(heap, reader.matchers, class)?
+    let first = layout.first.to_u64()
+    let fields = reader.layouts.fields.view_of()[first..first + layout.count.to_u64()]
+    if (fields.find_index { field => field.offset == place.offset }) is .Some(i) {
+        let entry = reader.list.entry(instance, i)
+        return if entry == MISSING_ENTRY { .None } else { .Some(entry) }
+    }
+    .None
+}
+
+/// Like `target_of`, but also `None` for an array or a class.
+priv fn ReferenceReader.instance_of(mut reader: ReferenceReader, mut heap: heap.Heap, instance: u32, key: heap.FieldKey) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(target) = reader.target_of(mut heap, instance, key)? else { return .None }
+    if heap.index.objects.kind(target) is .Instance { .Some(target) } else { .None }
+}
+
+/// The next object of a chain, or `None` at the end and when the chain comes back.
+priv fn ReferenceReader.next_of(mut reader: ReferenceReader, mut heap: heap.Heap, node: u32, next: heap.FieldKey, mut watch: LoopWatch) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    reader.count_steps(1)?
+    let .Some(target) = reader.instance_of(mut heap, node, next)? else { return .None }
+    if watch.is_back(target) { .None } else { .Some(target) }
+}
+
+/// The elements of the array that a field leads to, or `None` when it leads to something else.
+priv fn ReferenceReader.slots_of(mut reader: ReferenceReader, mut heap: heap.Heap, instance: u32, key: heap.FieldKey) -> Option<Slots> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(array) = reader.target_of(mut heap, instance, key)? else { return .None }
+    if !(heap.index.objects.kind(array) is .ObjectArray) {
+        return .None
+    }
+    .Some(Slots { array, len: reader.list.end(array) - reader.list.start(array) })
+}
+
+/// The object in a slot, or `None` for null.
+priv fn ReferenceReader.slot(mut reader: ReferenceReader, mut heap: heap.Heap, slots: Slots, i: u64) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    reader.count_steps(1)?
+    let entry = reader.list.entry(slots.array, i)
+    if entry == NULL_ENTRY {
+        return .None
+    }
+    if entry != MISSING_ENTRY {
+        return .Some(entry)
+    }
+    let .Some(elements) = heap.array(slots.array)? else { return .None }
+    let value = heap.element(elements, i)?
+    heap.target(value)?
+}
+
+/// The first entry in a slot of the table of a map. Like Shark, fails when it is an array or a
+/// class.
+priv fn ReferenceReader.first_node(mut reader: ReferenceReader, mut heap: heap.Heap, slots: Slots, i: u64) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(node) = reader.slot(mut heap, slots, i)? else { return .None }
+    if !(heap.index.objects.kind(node) is .Instance) {
+        fail .NotAnEntry(heap.id(node))
+    }
+    .Some(node)
+}

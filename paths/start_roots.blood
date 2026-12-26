@@ -1,0 +1,126 @@
+namespace paths
+
+/// A GC root where the search starts.
+@derive(Copy)
+pub struct StartRoot {
+    object: u32
+    /// The place in the list of roots of the heap dump.
+    root: u32
+    /// The library leak that this root is known for, or `NONE`.
+    matcher: u32
+    is_low_priority: bool
+}
+
+/// The roots in the order in which Shark starts from them. The same object can be there several
+/// times.
+pub fn start_roots(mut heap: heap.Heap, matchers: ActiveMatchers, locals: ThreadLocals) -> Vec<StartRoot> needs { std.sys.Fs } fails { heap.HeapError } {
+    let count = heap.index.roots.len()
+    let objects = Vec.filled(count, hprof.NONE)
+    for i in 0..count {
+        let root = heap.index.roots.at(i)
+        // The locals of a thread that is known are found through its thread object.
+        if root.kind is .JavaFrame && locals.has_thread(root.thread) {
+            continue
+        }
+        objects[i] = heap.index.objects.find(root.id) ?? hprof.NONE
+    }
+    let names = RootClassNames.of(mut heap, objects)?
+    let keys: Vec<u64> = []
+    for i in 0..count {
+        if objects[i] != hprof.NONE {
+            let rank = names.rank(heap, objects[i])?
+            keys.push((kind_rank(heap.index.roots.at(i).kind) << 60) | (rank.to_u64() << 32) | i)
+        }
+    }
+    keys.sort_u64()
+
+    let starts: Vec<StartRoot> = []
+    for key in keys {
+        let i = key & 0xffff_ffff
+        let object = objects[i]
+        let kind = heap.index.roots.at(i).kind
+        let matcher = Option<u32>.None
+        if kind is .JniGlobal && !(heap.index.objects.kind(object) is .PrimitiveArray) {
+            let class = heap.class_of(object)?
+            if heap.index.classes.name(class) is .Some(name) {
+                matcher = matchers.native_globals.get_cloned(name)
+            }
+            if matcher == .Some(hprof.NONE) {
+                continue
+            }
+        }
+        starts.push(StartRoot {
+            object
+            root: i.to_u32()
+            matcher: matcher ?? hprof.NONE
+            is_low_priority: matcher.is_some() || kind is .JavaFrame
+        })
+    }
+    starts
+}
+
+/// The order of the kinds in Shark. The text of a trace starts with the first one that fits.
+priv fn kind_rank(kind: hprof.RootKind) -> u64 {
+    match kind {
+        .ThreadObject => 0
+        .ThreadBlock => 1
+        .StickyClass => 2
+        .NativeStack => 3
+        .MonitorUsed => 4
+        .JniMonitor => 5
+        .JniLocal => 6
+        .JniGlobal => 7
+        .JavaFrame => 8
+        _ => 9
+    }
+}
+
+/// Where the names of the classes of the roots are in the order of Java.
+priv struct RootClassNames {
+    /// For each class, and after them for each type of primitive arrays.
+    ranks: Vec<u32>
+}
+
+pub fn RootClassNames.of(mut heap: heap.Heap, objects: [u32]) -> RootClassNames needs { std.sys.Fs } fails { heap.HeapError } {
+    let ranks = Vec.filled(heap.index.classes.len() + 9, hprof.NONE)
+    let places: Vec<u64> = []
+    let texts: Vec<str> = []
+    for i in 0..objects.len() {
+        if objects[i] == hprof.NONE {
+            continue
+        }
+        let place = name_place(heap, objects[i])?
+        if ranks[place] == hprof.NONE {
+            ranks[place] = 0
+            places.push(place)
+            texts.push(heap.class_name_of(objects[i])?)
+        }
+    }
+    let of_texts = java_ranks(texts)
+    for i in 0..places.len() {
+        ranks[places[i]] = of_texts[i]
+    }
+    RootClassNames { ranks }
+}
+
+priv fn RootClassNames.rank(names: RootClassNames, heap: heap.Heap, object: u32) -> u32 fails { heap.HeapError } {
+    names.ranks[name_place(heap, object)?]
+}
+
+priv fn name_place(heap: heap.Heap, object: u32) -> u64 fails { heap.HeapError } {
+    if heap.index.objects.element_type(object) is .Some(element_type) {
+        let place = match element_type {
+            .Reference => 0
+            .Boolean => 1
+            .Char => 2
+            .Float => 3
+            .Double => 4
+            .Byte => 5
+            .Short => 6
+            .Int => 7
+            .Long => 8
+        }
+        return heap.index.classes.len() + place
+    }
+    heap.class_of(object)?.to_u64()
+}
