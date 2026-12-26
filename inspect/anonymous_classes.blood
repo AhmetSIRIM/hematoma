@@ -8,6 +8,30 @@ namespace inspect
 struct AnonymousClasses {
     object: heap.Name
     known: Vec<AnonymousClass>
+    /// Whether the name with this index is one of an anonymous class. `None` when Shark cannot read
+    /// it as a name.
+    known_names: Map<u32, Option<bool>>
+    /// For a class, the array that lists its interfaces, if it has a usable one.
+    table_of: Map<u32, Option<u32>>
+    /// For such an array, the index in `known_tables`.
+    interfaces_of: Map<u32, u64>
+    known_tables: Vec<InterfaceTable>
+}
+
+/// The interfaces that an array lists. Classes can share it, and so can those of a damaged dump.
+priv struct InterfaceTable {
+    /// `None` when something is wrong with one of them.
+    interfaces: Option<Vec<u32>>
+    /// What the classes with this array implement, once it was asked for.
+    answer: Option<TableAnswer>
+}
+
+@derive(Copy)
+priv enum TableAnswer {
+    /// The array is damaged.
+    NoAnswer
+    NoInterface
+    First { interface: u32 }
 }
 
 @derive(Copy)
@@ -22,13 +46,14 @@ priv enum AnonymousClass {
 /// Android's table of interfaces, where the methods of each follow it.
 const INTERFACES_FIELD: str = "$$class$$ifTable"
 
-/// Real classes have a few interfaces. This keeps damaged dumps from taking long.
-const MAX_INTERFACES: u64 = 100
-
 pub fn AnonymousClasses.new(mut heap: heap.Heap) -> AnonymousClasses needs { std.sys.Fs } fails { heap.HeapError } {
     AnonymousClasses {
         object: heap.name("java.lang.Object")?
         known: Vec.filled(heap.index.classes.len(), AnonymousClass.NotAskedYet)
+        known_names: Map.new()
+        table_of: Map.new()
+        interfaces_of: Map.new()
+        known_tables: []
     }
 }
 
@@ -44,34 +69,85 @@ pub fn AnonymousClasses.label(mut classes: AnonymousClasses, mut heap: heap.Heap
     }
 }
 
-priv fn AnonymousClasses.find(classes: AnonymousClasses, mut heap: heap.Heap, class: u32) -> AnonymousClass needs { std.sys.Fs } fails { heap.HeapError } {
-    if !is_anonymous(heap.class_name(class)?) {
+priv fn AnonymousClasses.find(mut classes: AnonymousClasses, mut heap: heap.Heap, class: u32) -> AnonymousClass needs { std.sys.Fs } fails { heap.HeapError } {
+    if !classes.has_anonymous_name(mut heap, class)? {
         return .NothingToSay
     }
     let .Some(parent) = heap.parent(class)? else { fail .NoParent(heap.index.classes.id(class)) }
     if !heap.has_name(parent, classes.object)? {
         return .Extends(parent)
     }
-    let .Some(interfaces) = interfaces_of(mut heap, class)? else { return .NothingToSay }
+    let .Some(table) = classes.table(mut heap, class)? else { return .NothingToSay }
+    match classes.first_interface(mut heap, table)? {
+        .NoAnswer => .NothingToSay
+        .NoInterface => .Extends(parent)
+        .First(interface) => .Implements(interface)
+    }
+}
+
+/// Reads each name once: many classes can share a long one.
+priv fn AnonymousClasses.has_anonymous_name(mut classes: AnonymousClasses, mut heap: heap.Heap, class: u32) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(text) = heap.index.classes.name(class) else { fail .NoName(heap.index.classes.id(class)) }
+    if !classes.known_names.contains(text) {
+        let answer: Option<bool> = match try heap.class_name(class) {
+            .Ok(name) => .Some(is_anonymous(name))
+            .Err(.NoName(_)) => .None
+            .Err(why) => fail why.clone()
+        }
+        classes.known_names.insert(text, answer)
+    }
+    if classes.known_names.get_cloned(text) is .Some(.Some(answer)) { answer } else { fail .NoName(heap.index.classes.id(class)) }
+}
+
+/// The first interface that the classes with this array name in their source.
+priv fn AnonymousClasses.first_interface(mut classes: AnonymousClasses, mut heap: heap.Heap, table: u32) -> TableAnswer needs { std.sys.Fs } fails { heap.HeapError } {
+    let place = classes.interfaces(mut heap, table)?
+    if classes.known_tables[place].answer is .Some(known) {
+        return known
+    }
+    let answer = classes.find_first(mut heap, place)?
+    classes.known_tables[place].answer = .Some(answer)
+    answer
+}
+
+priv fn AnonymousClasses.find_first(mut classes: AnonymousClasses, mut heap: heap.Heap, place: u64) -> TableAnswer needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(interfaces) = classes.known_tables[place].interfaces.clone() else { return .NoAnswer }
     if interfaces.is_empty() {
-        return .Extends(parent)
+        return .NoInterface
     }
     // Android puts the parents of an interface in front of it. So the first one that the class names
     // is the last one that has all those before it as its parents.
     let end = interfaces.len()
     while end > 0 {
-        let parents = interfaces_of(mut heap, interfaces[end - 1])? ?? []
-        if parents == interfaces.view_of()[..end - 1].to_vec() {
-            return .Implements(interfaces[end - 1])
+        let interface = interfaces[end - 1]
+        if classes.extends_exactly(mut heap, interface, interfaces.view_of()[..end - 1])? {
+            return .First(interface)
         }
         end -= 1
     }
-    .NothingToSay
+    .NoAnswer
 }
 
-/// All interfaces of a class, or `None` when the heap dump does not tell them. Shark does not read
-/// them, so whatever is wrong with them is no error.
-priv fn interfaces_of(mut heap: heap.Heap, class: u32) -> Option<Vec<u32>> needs { std.sys.Fs } fails { heap.HeapError } {
+/// Whether these are all parents of the interface, in the same order.
+priv fn AnonymousClasses.extends_exactly(mut classes: AnonymousClasses, mut heap: heap.Heap, interface: u32, parents: [u32]) -> bool needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(table) = classes.table(mut heap, interface)? else { return parents.is_empty() }
+    let place = classes.interfaces(mut heap, table)?
+    let .Some(listed) = classes.known_tables[place].interfaces else { return parents.is_empty() }
+    listed.len() == parents.len() && listed.view_of() == parents
+}
+
+/// The array with the interfaces of a class, or `None` when the heap dump does not have it.
+priv fn AnonymousClasses.table(mut classes: AnonymousClasses, mut heap: heap.Heap, class: u32) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    if classes.table_of.get_cloned(class) is .Some(known) {
+        return known
+    }
+    let table = find_table(mut heap, class)?
+    classes.table_of.insert(class, table)
+    table
+}
+
+/// Shark does not read the interfaces, so whatever is wrong with them is no error.
+priv fn find_table(mut heap: heap.Heap, class: u32) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
     for field in heap.index.classes.statics(class) {
         if field.name == hprof.NONE {
             return .None
@@ -79,15 +155,29 @@ priv fn interfaces_of(mut heap: heap.Heap, class: u32) -> Option<Vec<u32>> needs
     }
     let .Some(field) = heap.static_value(class, INTERFACES_FIELD)? else { return .None }
     let .Some(id) = field.as_id() else { return .None }
-    let .Some(object) = heap.index.objects.find(id) else { return .None }
-    let .Some(table) = heap.array(object)? else { return .None }
-    if table.len > 2 * MAX_INTERFACES || !(table.element_type is .Reference) {
-        return .None
+    let .Some(table) = heap.index.objects.find(id) else { return .None }
+    if heap.index.objects.kind(table) is .ObjectArray { .Some(table) } else { .None }
+}
+
+/// The place of an array in `known_tables`.
+priv fn AnonymousClasses.interfaces(mut classes: AnonymousClasses, mut heap: heap.Heap, table: u32) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
+    if classes.interfaces_of.get_cloned(table) is .Some(place) {
+        return place
     }
+    let interfaces = read_interfaces(mut heap, table)?
+    let place = classes.known_tables.len()
+    classes.interfaces_of.insert(table, place)
+    classes.known_tables.push(InterfaceTable { interfaces, answer: .None })
+    place
+}
+
+/// The interfaces in the array, or `None` when one of them is not a class with a name.
+priv fn read_interfaces(mut heap: heap.Heap, table: u32) -> Option<Vec<u32>> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(array) = heap.array(table)? else { return .None }
     let interfaces: Vec<u32> = []
-    for i in 0..(table.len + 1) / 2 {
-        let .Some(interface_id) = heap.element(table, 2 * i)?.as_id() else { return .None }
-        let .Some(interface) = heap.index.classes.find(interface_id) else { return .None }
+    for i in 0..(array.len + 1) / 2 {
+        let .Some(id) = heap.element(array, 2 * i)?.as_id() else { return .None }
+        let .Some(interface) = heap.index.classes.find(id) else { return .None }
         if heap.index.classes.name(interface).is_none() {
             return .None
         }

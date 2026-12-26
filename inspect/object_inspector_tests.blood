@@ -77,11 +77,15 @@ test "an anonymous class is named after what it extends or implements" {
     let parent = sample.class_with_statics("p.Parent", OBJECT, [], [(table.clone(), REFERENCE, none)])
     let of_child = sample.object_array(OBJECT, [parent, 0])
     let child = sample.class_with_statics("p.Child", OBJECT, [], [(table.clone(), REFERENCE, of_child)])
+    let other = sample.class_with_statics("p.Other", OBJECT, [], [(table.clone(), REFERENCE, none)])
     let both = sample.object_array(OBJECT, [parent, 0, child, 0])
+    // As for a class that names the child first and then the other one.
+    let three = sample.object_array(OBJECT, [parent, 0, child, 0, other, 0])
     let _ = sample.class("p.Main$$1", "p.Parent", [])
     let _ = sample.class("p.Main$$2", OBJECT, [])
     let _ = sample.class_with_statics("p.Main$$3", OBJECT, [], [(table.clone(), REFERENCE, both)])
     let _ = sample.class_with_statics("p.Main$$4", OBJECT, [], [(table.clone(), REFERENCE, none)])
+    let _ = sample.class_with_statics("p.Main$$5", OBJECT, [], [(table.clone(), REFERENCE, three)])
     let _ = sample.class("p.Main$$Inner", "p.Parent", [])
     let expected: Vec<(str, Vec<str>)> = [
         ("p.Main$$1", ["Anonymous subclass of p.Parent"])
@@ -89,6 +93,7 @@ test "an anonymous class is named after what it extends or implements" {
         ("p.Main$$2", [])
         ("p.Main$$3", ["Anonymous class implementing p.Child"])
         ("p.Main$$4", ["Anonymous subclass of java.lang.Object"])
+        ("p.Main$$5", ["Anonymous class implementing p.Child"])
         ("p.Main$$Inner", [])
     ]
     for (class, lines) in expected {
@@ -99,18 +104,32 @@ test "an anonymous class is named after what it extends or implements" {
     }
 }
 
+test "only a name that ends with a dollar sign and digits is anonymous" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("p.Parent", OBJECT, [])
+    for (name, is_anonymous) in [("a$$1", true), ("A$$$$22", true), ("$$1", false), ("A$$", false), ("A$$1a", false), ("A1", false), ("12", false), ("p\n$$1", false)] {
+        let _ = sample.class(name, "p.Parent", [])
+        let object = sample.instance(name, [])
+        provide { std.sys.MemFs } {
+            let expected: Vec<str> = if is_anonymous { ["Anonymous subclass of p.Parent"] } else { [] }
+            assert said(sample, object)? == expected
+        }
+    }
+}
+
 test "a damaged table of interfaces says nothing" {
     let sample = heap.SampleHeap.new(4)
     let other = sample.instance(OBJECT, [])
+    let good = sample.class("p.Interface", OBJECT, [])
+    let nameless = sample.next_id()
+    sample.dump.open_segment(0x1c)
+    sample.dump.plain_class(nameless, 0)
+    sample.dump.close_segment()
     let odd = sample.object_array(OBJECT, [other, 0])
-    let table = "$$class$$ifTable"
-    let classes = [
-        sample.class_with_statics("p.Main$$1", OBJECT, [], [(table.clone(), REFERENCE, odd)])
-        sample.class_with_statics("p.Main$$2", OBJECT, [], [(table.clone(), REFERENCE, other)])
-        sample.class_with_statics("p.Main$$3", OBJECT, [], [(table.clone(), INT, 7)])
-    ]
-    assert classes.len() == 3
-    for class in ["p.Main$$1", "p.Main$$2", "p.Main$$3"] {
+    let with_nameless = sample.object_array(OBJECT, [nameless, 0, good, 0])
+    let field = "$$class$$ifTable"
+    for (class, field_type, table) in [("p.Main$$1", REFERENCE, odd), ("p.Main$$2", REFERENCE, other), ("p.Main$$3", INT, 7u64), ("p.Main$$4", REFERENCE, with_nameless)] {
+        let _ = sample.class_with_statics(class, OBJECT, [], [(field.clone(), field_type, table)])
         let object = sample.instance(class, [])
         provide { std.sys.MemFs } {
             assert said(sample, object)?.is_empty()
