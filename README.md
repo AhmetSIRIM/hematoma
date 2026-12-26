@@ -32,6 +32,9 @@ says what is wrong with it.
 - `inspect/` tells what a leak report says about an object, such as why it should be gone, and collects facts about
   the app and the device. No command uses it yet, but `compare/label-probe` prints all of it for the comparison
   with Shark.
+- `paths/` finds the shortest path from a GC root to each leaking object, and how much memory the objects on it keep.
+  It has Shark's table of references to ignore and of known leaks in libraries. No command uses it yet, but
+  `compare/probe` prints its paths for the comparison with Shark.
 - The folder above them holds the commands.
 
 A heap dump is untrusted input, so every length in it is checked before it is used.
@@ -62,10 +65,14 @@ The rest matters only for dumps that no known runtime writes:
   object does not count. But after 1 GiB of text in a dump that is read and not printed, such as repeats, it fails for
   all objects that follow. The names of all databases may take 64 MiB.
 - When a class has a name in the dump but no record of its own, Shark can still print that name for an object of the
-  class. `inspect/` fails there.
+  class. `inspect/` fails there, and `paths/` does for an array of such a class.
+- When a map, a message queue or a list of new activities leads back to itself, `paths/` ends it there. Shark would
+  follow it forever.
+- `paths/` fails for a dump whose collections share their entries in so many ways that following them would take hours.
+  The limit grows with the size of the file, and real dumps stay far below it.
 - In a desktop dump, a class name that mixes `/` and `.` is not taken for the Android class of that name.
 
 ## License
 
-MIT, see `LICENSE`. The rules that tell when an object is leaking come from Shark, which is under the Apache License 2.0,
-see `licenses/shark.txt`.
+MIT, see `LICENSE`. The rules that tell when an object is leaking, and the table of known references with its descriptions,
+come from Shark, which is under the Apache License 2.0, see `licenses/shark.txt`.
