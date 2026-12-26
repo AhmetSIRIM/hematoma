@@ -1,0 +1,114 @@
+namespace hematoma
+
+const HELP: str = """
+usage: hematoma analyze [options] FILE    print the leaks and what keeps them in memory
+       hematoma leaking FILE              list the objects that should be gone
+       hematoma summary FILE              count what is in the heap dump
+
+FILE is an Android heap dump (.hprof).
+
+options of analyze:
+  --json                      print the whole result as JSON, always without colour
+  --color auto|always|never   auto, the default, colours only on a terminal and
+                              only when NO_COLOR is not set
+  --fail-on-leaks             exit with 1 when the app has leaks; library leaks
+                              and unreachable objects do not count
+
+exit codes: 0 when the work is done, 1 for leaks with --fail-on-leaks,
+            2 for a file that cannot be read or for wrong usage
+
+"""
+
+/// What the user asks for.
+@derive(Eq)
+enum Request {
+    Help
+    Analyze { path: str, options: AnalyzeOptions }
+    Leaking { path: str }
+    Summary { path: str }
+}
+
+@derive(Copy, Eq)
+struct AnalyzeOptions {
+    is_json: bool
+    color: std.sys.ColorMode
+    fails_on_leaks: bool
+}
+
+/// The message says what is wrong with the arguments.
+@derive(Eq)
+struct WrongUsage {
+    message: str
+}
+
+pub fn read_request(args: [str]) -> Request fails { WrongUsage } {
+    let options = AnalyzeOptions { is_json: false, color: .Auto, fails_on_leaks: false }
+    let option_of_analyze = Option<str>.None
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--" {
+            words.append_cloned(args[i..].to_vec())
+            break
+        }
+        if arg == "--help" || arg == "-h" {
+            return .Help
+        }
+        if !arg.starts_with("-") {
+            words.push(arg)
+            continue
+        }
+        if arg == "--json" {
+            options.is_json = true
+        } else if arg == "--fail-on-leaks" {
+            options.fails_on_leaks = true
+        } else if arg == "--color" {
+            if i == args.len() {
+                fail WrongUsage { message: "--color needs auto, always or never" }
+            }
+            options.color = read_color(args[i])?
+            i += 1
+        } else if arg.starts_with("--color=") {
+            options.color = read_color(arg["--color=".len()..])?
+        } else {
+            fail WrongUsage { message: "unknown option $arg" }
+        }
+        option_of_analyze = .Some(arg)
+    }
+
+    if words.is_empty() {
+        fail WrongUsage { message: "no command" }
+    }
+    let command = words[0].clone()
+    if command != "analyze" && command != "leaking" && command != "summary" {
+        fail WrongUsage { message: "unknown command $command" }
+    }
+    if words.len() != 2 {
+        fail WrongUsage { message: "$command needs one file" }
+    }
+    if command != "analyze" && option_of_analyze is .Some(option) {
+        fail WrongUsage { message: "$command has no option $option" }
+    }
+    let path = words[1].clone()
+    if command == "analyze" {
+        .Analyze { path, options }
+    } else if command == "leaking" {
+        .Leaking(path)
+    } else {
+        .Summary(path)
+    }
+}
+
+priv fn read_color(mode: str) -> std.sys.ColorMode fails { WrongUsage } {
+    if mode == "auto" {
+        .Auto
+    } else if mode == "always" {
+        .Always
+    } else if mode == "never" {
+        .Never
+    } else {
+        fail WrongUsage { message: "--color needs auto, always or never, not $mode" }
+    }
+}

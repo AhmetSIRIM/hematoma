@@ -1,0 +1,28 @@
+namespace hematoma
+
+/// Prints the leaks of a heap dump and gives the exit code.
+pub fn analyze(path: str, options: AnalyzeOptions) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { report.ReportError, std.sys.IoError } {
+    let analysis = read_analysis(path)?
+    let file_name = std.path.file_name_view(path) ?? path
+    if options.is_json {
+        analysis.write_json(file_name)?
+    } else {
+        analysis.write_text(file_name, is_coloured(options.color))?
+    }
+    if options.fails_on_leaks && analysis.leaks_in_app() > 0 { LEAKS_FOUND } else { DONE }
+}
+
+/// The heap dump and its index are gone after this, so they take no memory while the report is written.
+priv fn read_analysis(path: str) -> report.Analysis needs { std.sys.Fs, std.sys.Random } fails { report.ReportError } {
+    let dump = try { heap.Heap.open(path)? } catch { why => fail report.ReportError.Unanswerable(why) }
+    defer heap.Heap.close(move dump)
+    report.Analysis.of(mut dump)?
+}
+
+priv fn is_coloured(mode: std.sys.ColorMode) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    match mode {
+        .Always => true
+        .Never => false
+        .Auto => std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR").is_none()
+    }
+}

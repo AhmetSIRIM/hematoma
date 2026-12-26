@@ -6,5 +6,6 @@ Package {
         Dep { name: "heap", caps: [.Fs] }
         Dep { name: "hprof", caps: [.Fs] }
         Dep { name: "leaks", caps: [.Fs] }
+        Dep { name: "report", caps: [.Fs, .Random, .Stdio] }
     ]
 }
