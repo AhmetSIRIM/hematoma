@@ -89,6 +89,37 @@ test "fields with the same name each say what they lead to" {
     }
 }
 
+test "fields with the same name tell apart all that they lead to" {
+    // Without the field that tells whether an activity is gone.
+    let sample = heap.SampleHeap.new(4)
+    let object = sample.class_id(OBJECT)
+    let _ = sample.class("android.content.Context", OBJECT, [])
+    let wrapper = sample.class(WRAPPER, "android.content.Context", [("mBase", REFERENCE)])
+    let activity = sample.class(ACTIVITY, WRAPPER, [])
+    let service = sample.class(SERVICE, WRAPPER, [])
+    let twin = sample.text("p.Twin")
+    let as_activity = odd_class(mut sample, twin, activity, [])
+    let as_service = odd_class(mut sample, twin, service, [])
+    let first = odd_instance(mut sample, as_activity, [0])
+    let second = odd_instance(mut sample, as_service, [0])
+    let other = odd_instance(mut sample, service, [0])
+    let around_second = odd_instance(mut sample, wrapper, [second])
+    let around_other = odd_instance(mut sample, wrapper, [other])
+    let held: Vec<u64> = [first, second, other, around_second, around_other]
+    let name = sample.text("held")
+    let class = odd_class(mut sample, sample.text("p.Holder"), object, Vec.filled(held.len(), name))
+    let holder = odd_instance(mut sample, class, held)
+    provide { std.sys.MemFs } {
+        assert said(sample, holder)? == [
+            "held instance of p.Twin with mDestroyed = UNKNOWN"
+            "held instance of p.Twin"
+            "held instance of android.app.Service"
+            "held instance of android.content.ContextWrapper, wrapping p.Twin"
+            "held instance of android.content.ContextWrapper, wrapping android.app.Service"
+        ]
+    }
+}
+
 test "a wrapper says what it wraps" {
     let sample = context_sample(4)
     let dead = sample.instance("p.Main", [("mDestroyed", 1)])

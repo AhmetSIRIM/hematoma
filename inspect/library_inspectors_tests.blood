@@ -202,24 +202,22 @@ test "lists that share an array each show the part that they use" {
         let list = sample.instance(ARRAY_LIST, [("elementData", elements), ("size", size)])
         animators.push(sample.instance("android.animation.Animator", [("mListeners", list)]))
     }
-    provide { std.sys.MemFs } {
-        sample.save("a.hprof")?
-        let dump = heap.Heap.open("a.hprof")?
-        defer heap.Heap.close(move dump)
-        let inspector = ObjectInspector.new(mut dump, [])?
-        let answers: Vec<str> = []
-        for id in animators {
-            let animator = dump.index.objects.find(id) ?? hprof.NONE
-            answers.push(match try inspector.inspect(mut dump, animator) {
-                .Ok(findings) => "${findings.labels.len()} ending with ${findings.labels[findings.labels.len() - 1]}"
-                .Err(why) => "$why"
-            })
-        }
-        let dangling = "object 7777 is not in the heap dump, but something refers to it"
-        assert answers[0] == dangling
-        assert answers[1] == "2 ending with mListeners[2] = java.lang.Object"
-        assert answers[2] == dangling
-        assert answers[3] == "1 ending with mListeners[0] = java.lang.Object"
-        assert answers[4].ends_with("is not a size")
-    }
+    let others = sample.object_array(OBJECT, [0, other])
+    let list = sample.instance(ARRAY_LIST, [("elementData", others), ("size", 2)])
+    animators.push(sample.instance("android.animation.Animator", [("mListeners", list)]))
+    animators.push(animators[0])
+
+    let answers = said_in_turn(sample, animators)?
+    let dangling = "object 7777 is not in the heap dump, but something refers to it"
+    let expected: Vec<Vec<str>> = [
+        [dangling.clone()]
+        ["mListeners[0] = java.lang.Object", "mListeners[2] = java.lang.Object"]
+        [dangling.clone()]
+        ["mListeners[0] = java.lang.Object"]
+        [answers[4][0].clone()]
+        ["mListeners[1] = java.lang.Object"]
+        [dangling]
+    ]
+    assert answers == expected
+    assert answers[4][0].ends_with("is not a size")
 }

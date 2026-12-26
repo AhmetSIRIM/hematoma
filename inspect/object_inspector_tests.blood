@@ -70,6 +70,26 @@ test "LeakCanary's references say why and for how long an object was watched" {
     }
 }
 
+test "each key of LeakCanary's references is listed once" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [("key", REFERENCE), ("description", REFERENCE)])
+    let watched = sample.instance(OBJECT, [])
+    let first = sample.string("k-1")
+    let second = sample.string("k-2")
+    for key in [first, second, first] {
+        let _ = sample.instance("leakcanary.KeyedWeakReference", [("referent", watched), ("key", key), ("description", key)])
+    }
+    provide { std.sys.MemFs } {
+        assert said(sample, watched)? == [
+            "key = k-1"
+            "key = k-2"
+            "leaking: ObjectWatcher was watching this because k-1"
+            "leaking: ObjectWatcher was watching this because k-2"
+        ]
+    }
+}
+
 test "an anonymous class is named after what it extends or implements" {
     let sample = heap.SampleHeap.new(8)
     let none = sample.object_array(OBJECT, [])
@@ -96,25 +116,24 @@ test "an anonymous class is named after what it extends or implements" {
         ("p.Main$$5", ["Anonymous class implementing p.Child"])
         ("p.Main$$Inner", [])
     ]
-    for (class, lines) in expected {
-        let object = sample.instance(class, [])
-        provide { std.sys.MemFs } {
-            assert said(sample, object)? == lines
-        }
+    let objects = [sample.instance(class, []) for (class, _) in expected]
+    let answers = said_in_turn(sample, objects)?
+    for i in 0..expected.len() {
+        assert answers[i] == expected[i].1
     }
 }
 
 test "only a name that ends with a dollar sign and digits is anonymous" {
     let sample = heap.SampleHeap.new(4)
     let _ = sample.class("p.Parent", OBJECT, [])
+    let objects: Vec<u64> = []
+    let expected: Vec<Vec<str>> = []
     for (name, is_anonymous) in [("a$$1", true), ("A$$$$22", true), ("$$1", false), ("A$$", false), ("A$$1a", false), ("A1", false), ("12", false), ("p\n$$1", false)] {
         let _ = sample.class(name, "p.Parent", [])
-        let object = sample.instance(name, [])
-        provide { std.sys.MemFs } {
-            let expected: Vec<str> = if is_anonymous { ["Anonymous subclass of p.Parent"] } else { [] }
-            assert said(sample, object)? == expected
-        }
+        objects.push(sample.instance(name, []))
+        expected.push(if is_anonymous { ["Anonymous subclass of p.Parent"] } else { [] })
     }
+    assert said_in_turn(sample, objects)? == expected
 }
 
 test "a damaged table of interfaces says nothing" {
@@ -134,6 +153,64 @@ test "a damaged table of interfaces says nothing" {
         provide { std.sys.MemFs } {
             assert said(sample, object)?.is_empty()
         }
+    }
+}
+
+test "an interface without a usable table counts as one without parents" {
+    let sample = heap.SampleHeap.new(4)
+    let table = "$$class$$ifTable"
+    let other = sample.instance(OBJECT, [])
+    let odd = sample.object_array(OBJECT, [other, 0])
+    let without = sample.class("p.Without", OBJECT, [])
+    let damaged = sample.class_with_statics("p.Damaged", OBJECT, [], [(table.clone(), REFERENCE, odd)])
+    let objects: Vec<u64> = []
+    for (class, interface) in [("p.Main$$1", without), ("p.Main$$2", damaged)] {
+        let interfaces = sample.object_array(OBJECT, [interface, 0])
+        let _ = sample.class_with_statics(class, OBJECT, [], [(table.clone(), REFERENCE, interfaces)])
+        objects.push(sample.instance(class, []))
+    }
+    assert said_in_turn(sample, objects)? == [["Anonymous class implementing p.Without"], ["Anonymous class implementing p.Damaged"]]
+}
+
+test "a static field without a name hides the table of interfaces" {
+    let sample = heap.SampleHeap.new(4)
+    let interface = sample.class("p.Interface", OBJECT, [])
+    let interfaces = sample.object_array(OBJECT, [interface, 0])
+    let table = sample.text("$$class$$ifTable")
+    let object = sample.class_id(OBJECT)
+    for (first, lines) in [(sample.text("size"), 1u64), (NO_TEXT, 0)] {
+        let class = sample.next_id()
+        sample.dump.class_name(class, sample.text("p.Main$$1"))
+        sample.dump.open_segment(0x1c)
+        sample.dump.class_start(class, object, 8)
+        sample.dump.bytes.push_u16_be(2)
+        for (name, value) in [(first, 0u64), (table, interfaces)] {
+            sample.dump.id(name)
+            sample.dump.bytes.push_byte(REFERENCE)
+            sample.dump.id(value)
+        }
+        sample.dump.bytes.push_u16_be(0)
+        sample.dump.close_segment()
+        let instance = odd_instance(mut sample, class, [])
+        provide { std.sys.MemFs } {
+            assert said(sample, instance)?.len() == lines
+        }
+    }
+}
+
+test "a class name that cannot be read fails each time" {
+    // Only a desktop dump writes arrays this way, and no type has the letter Q.
+    let sample = heap.SampleHeap { dump: hprof.SampleDump.with_format("JAVA PROFILE 1.0.2", 4), texts: [], classes: [], last_id: 0x1000 }
+    let _ = sample.class(OBJECT, "", [])
+    let _ = sample.class("[Q", OBJECT, [])
+    let odd = sample.instance("[Q", [])
+    let context = sample.instance(OBJECT, [])
+    let _ = sample.class("android.util.ArrayMap", OBJECT, [("mArray", REFERENCE)])
+    let _ = sample.class(LOADED_APK, OBJECT, [("mReceivers", REFERENCE)])
+    let receivers = array_map(mut sample, [odd, 0])
+    let package = package_with(mut sample, [context, receivers])
+    for lines in said_in_turn(sample, [odd, package, odd, package])? {
+        assert lines.len() == 1 && lines[0].contains("has no name")
     }
 }
 
@@ -164,8 +241,11 @@ test "a class or a field without a name fails for its instances" {
         odd_instance(mut sample, nameless, []), odd_instance(mut sample, of_nameless, [])
         odd_instance(mut sample, with_field, [0]), odd_instance(mut sample, of_with_field, [0])
     ]
-    for instance in instances {
-        assert failure(sample, instance)?.contains("has no name")
+    // Each error names its own class.
+    let ids = [heap.hex(id) for id in [nameless, nameless, with_field, with_field]]
+    let answers = said_in_turn(sample, instances)?
+    for i in 0..ids.len() {
+        assert answers[i] == ["class ${ids[i]} or one of its fields has no name"]
     }
 }
 
