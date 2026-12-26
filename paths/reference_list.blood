@@ -71,8 +71,9 @@ pub fn ReferenceList.read(mut heap: heap.Heap, mut layouts: FieldLayouts) -> Ref
 @inline
 priv fn ReferenceList.push_fields(mut list: ReferenceList, mut heap: heap.Heap, mut layouts: FieldLayouts, instance: u32) needs { std.sys.Fs } fails { heap.HeapError } {
     let layout = Option<ClassLayout>.None
+    let len_at = values_len_at(heap, instance)
     if heap.index.objects.class(instance) is .Some(class) {
-        layout = usable_layout(mut heap, mut layouts, instance, class)?
+        layout = usable_layout(mut heap, mut layouts, instance, class, len_at)?
     }
     let .Some(ClassLayout { first, count, needed_len, .. }) = layout else {
         list.entries.push(BROKEN_ENTRY)
@@ -82,7 +83,7 @@ priv fn ReferenceList.push_fields(mut list: ReferenceList, mut heap: heap.Heap, 
         return
     }
     let ids = heap.index.header.id_size
-    let values = view_at(mut heap.file, values_len_at(heap, instance) + 4, needed_len.to_u64())?
+    let values = view_at(mut heap.file, len_at + 4, needed_len.to_u64())?
     let start = list.entries.len()
     for field in layouts.fields.view_of()[first.to_u64()..(first + count).to_u64()] {
         let entry = entry_of(heap.index.objects, id_in(values, field.offset.to_u64(), ids))
@@ -102,8 +103,8 @@ priv fn ReferenceList.push_fields(mut list: ReferenceList, mut heap: heap.Heap, 
 
 /// The layout for an instance, or `None` when Shark fails at its fields.
 @inline
-priv fn usable_layout(mut dump: heap.Heap, mut layouts: FieldLayouts, instance: u32, class: u32) -> Option<ClassLayout> needs { std.sys.Fs } fails { heap.HeapError } {
-    try { .Some(layouts.of(mut dump, instance, class)?) } catch {
+priv fn usable_layout(mut dump: heap.Heap, mut layouts: FieldLayouts, instance: u32, class: u32, len_at: u64) -> Option<ClassLayout> needs { std.sys.Fs } fails { heap.HeapError } {
+    try { .Some(layouts.of(mut dump, instance, class, len_at)?) } catch {
         heap.HeapError.NoName(_) | heap.HeapError.NoParent(_) | heap.HeapError.ShortInstance(_) => .None
         why => fail why
     }

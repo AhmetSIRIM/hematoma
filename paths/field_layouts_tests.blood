@@ -58,3 +58,22 @@ test "the name of a field counts only when it leads somewhere" {
         assert failure(sample)?.contains("has no name")
     }
 }
+
+test "a field is found among many others with its name" {
+    let sample = phone_sample(4)
+    let fields: Vec<(str, u8)> = [("next", REFERENCE) for _ in 0..300]
+    let _ = sample.class("p.Base", OBJECT, fields)
+    let _ = sample.class("p.Derived", "p.Base", [("next", REFERENCE), ("b", REFERENCE), ("n", INT), ("a", REFERENCE)])
+    let _ = sample.instance("p.Derived", [])
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let build = AndroidBuild.read(mut dump)?
+        let reader = ReferenceReader.new(mut dump, reference_matchers(), build, heap.parents_first(dump.index.classes))?
+        let class = dump.class_named(dump.name("p.Derived")?) ?? hprof.NONE
+        let places = [reader.layouts.place_in(class, place) for place in dump.places(class)?]
+        assert places[..5] == [.Some(2), .Some(1), .None, .Some(0), .Some(3)]
+        assert places[303] == .Some(302)
+    }
+}

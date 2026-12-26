@@ -232,14 +232,9 @@ priv fn ReferenceReader.entry_of_field(mut reader: ReferenceReader, mut heap: he
     if !reader.is_readable(instance) {
         return .None
     }
-    let layout = reader.layouts.by_class[class.to_u64()]
-    let first = layout.first.to_u64()
-    let fields = reader.layouts.fields.view_of()[first..first + layout.count.to_u64()]
-    if (fields.find_index { field => field.offset == place.offset }) is .Some(i) {
-        let entry = reader.list.entry(instance, i)
-        return if entry == MISSING_ENTRY { .None } else { .Some(entry) }
-    }
-    .None
+    let .Some(i) = reader.layouts.place_in(class, place) else { return .None }
+    let entry = reader.list.entry(instance, i)
+    if entry == MISSING_ENTRY { .None } else { .Some(entry) }
 }
 
 /// Like `target_of`, but also `None` for an array or a class.

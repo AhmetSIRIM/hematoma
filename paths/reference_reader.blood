@@ -178,8 +178,10 @@ priv fn ReferenceReader.read_statics<E>(reader: ReferenceReader, heap: heap.Heap
 
 /// Follows the fields of an instance one by one.
 priv fn ReferenceReader.read_fields<E>(mut reader: ReferenceReader, mut heap: heap.Heap, instance: u32, follow: Reference -> () fails E) needs { std.sys.Fs } fails { heap.HeapError, E } {
-    let layout = reader.layouts.of(mut heap, instance, heap.class_of(instance)?)?
+    let class = heap.class_of(instance)?
+    let len_at = values_len_at(heap, instance)
     let is_listed = reader.is_readable(instance)
+    let layout = if is_listed { reader.layouts.by_class[class.to_u64()] } else { reader.layouts.of(mut heap, instance, class, len_at)? }
     // The list leaves out the nulls at the end.
     let count = if is_listed { reader.list.end(instance) - reader.list.start(instance) } else { layout.count.to_u64() }
     for i in 0..count {
@@ -190,7 +192,7 @@ priv fn ReferenceReader.read_fields<E>(mut reader: ReferenceReader, mut heap: he
         }
         let target = Option<u32>.Some(entry)
         if entry == MISSING_ENTRY {
-            let value = heap.value_at(values_len_at(heap, instance) + 4 + field.offset.to_u64(), .Reference)?
+            let value = heap.value_at(len_at + 4 + field.offset.to_u64(), .Reference)?
             if field.matcher == NAMELESS && !value.is_null() {
                 fail .NoName(heap.index.classes.id(field.declaring))
             }
