@@ -2,10 +2,10 @@ namespace leaks
 
 /// A kind of object, and what makes one of them a leak.
 priv struct LeakRule {
-    /// The rule applies to instances of these classes and of the classes that extend them.
-    classes: Vec<str>
+    /// The rule applies to instances of this class and of the classes that extend it.
+    class: str
     leaks_when: LeakSign
-    /// The field that `FieldIsTrue` and `FieldIsNull` look at. The first class declares it.
+    /// The field that `FieldIsTrue` and `FieldIsNull` look at. The class declares it.
     field: str = ""
 }
 
@@ -31,23 +31,24 @@ priv enum LeakSign {
 /// The rules of Shark in the order in which it tries them. An object that one of them finds is not
 /// tried with the rest, which matters when a later rule would fail.
 priv fn leak_rules() -> Vec<LeakRule> {
-    let contexts: Vec<str> = ["android.content.ContextWrapper", "android.app.Activity", "android.app.Application", "android.app.Service"]
     [
-        LeakRule { classes: ["android.view.View"], leaks_when: .IsUnusedRootView }
-        LeakRule { classes: ["android.widget.Editor"], leaks_when: .HasUnusedRootView }
-        LeakRule { classes: ["android.app.Activity"], leaks_when: .IsDestroyedActivity }
-        LeakRule { classes: ["android.app.Service"], leaks_when: .IsStoppedService }
-        LeakRule { classes: contexts, leaks_when: .LeadsToDestroyedActivity }
+        LeakRule { class: "android.view.View", leaks_when: .IsUnusedRootView }
+        LeakRule { class: "android.widget.Editor", leaks_when: .HasUnusedRootView }
+        LeakRule { class: "android.app.Activity", leaks_when: .IsDestroyedActivity }
+        LeakRule { class: "android.app.Service", leaks_when: .IsStoppedService }
+        // Shark also looks at activities, applications and services that are no wrappers. They lead
+        // only to themselves, and the rule for activities has judged them.
+        LeakRule { class: "android.content.ContextWrapper", leaks_when: .LeadsToDestroyedActivity }
         // No Android version has this class, but Shark looks for it.
-        LeakRule { classes: ["android.app.ApplicationContextManager"], leaks_when: .HasContextWithDestroyedOuterContext }
-        LeakRule { classes: ["android.app.ContextImpl"], leaks_when: .HasDestroyedOuterContext }
-        LeakRule { classes: ["android.app.Fragment"], leaks_when: .FieldIsNull, field: "mFragmentManager" }
-        LeakRule { classes: ["android.support.v4.app.Fragment"], leaks_when: .FieldIsNull, field: "mFragmentManager" }
-        LeakRule { classes: ["androidx.fragment.app.Fragment"], leaks_when: .HasDestroyedLifecycle }
-        LeakRule { classes: ["android.os.MessageQueue"], leaks_when: .IsQuittingQueue }
-        LeakRule { classes: ["mortar.MortarScope"], leaks_when: .FieldIsTrue, field: "dead" }
-        LeakRule { classes: ["android.view.ViewRootImpl"], leaks_when: .IsUnusedWindowRoot }
-        LeakRule { classes: ["android.view.Window"], leaks_when: .FieldIsTrue, field: "mDestroyed" }
-        LeakRule { classes: ["android.widget.Toast"], leaks_when: .IsHiddenToast }
+        LeakRule { class: "android.app.ApplicationContextManager", leaks_when: .HasContextWithDestroyedOuterContext }
+        LeakRule { class: "android.app.ContextImpl", leaks_when: .HasDestroyedOuterContext }
+        LeakRule { class: "android.app.Fragment", leaks_when: .FieldIsNull, field: "mFragmentManager" }
+        LeakRule { class: "android.support.v4.app.Fragment", leaks_when: .FieldIsNull, field: "mFragmentManager" }
+        LeakRule { class: "androidx.fragment.app.Fragment", leaks_when: .HasDestroyedLifecycle }
+        LeakRule { class: "android.os.MessageQueue", leaks_when: .IsQuittingQueue }
+        LeakRule { class: "mortar.MortarScope", leaks_when: .FieldIsTrue, field: "dead" }
+        LeakRule { class: "android.view.ViewRootImpl", leaks_when: .IsUnusedWindowRoot }
+        LeakRule { class: "android.view.Window", leaks_when: .FieldIsTrue, field: "mDestroyed" }
+        LeakRule { class: "android.widget.Toast", leaks_when: .IsHiddenToast }
     ]
 }
