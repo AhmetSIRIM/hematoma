@@ -239,3 +239,10 @@ test "a class that extends a missing one matters once there are threads" {
         assert failure(sample)?.contains("the parent of class") == with_thread
     }
 }
+
+test "all static fields of a class that is reached must have a name" {
+    let sample = phone_sample(4)
+    lose_name(mut sample, "lost")
+    let _ = sample.class_with_statics("p.Holder", OBJECT, [], [("lost", INT, 3)])
+    assert failure(sample)?.contains("has no name")
+}

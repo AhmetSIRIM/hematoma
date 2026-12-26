@@ -349,3 +349,43 @@ test "a class that tells how to read collections must name its fields" {
         assert failure(sample)?.contains("has no name") == with_thread
     }
 }
+
+test "a number in place of a reference ends the search where Shark needs the reference" {
+    let thread = phone_sample(4)
+    let _ = thread.class("android.app.ActivityThread", OBJECT, [("mNewActivities", INT)])
+    let _ = thread.class(r"android.app.ActivityThread$ActivityClientRecord", OBJECT, [("activity", REFERENCE), ("nextIdle", REFERENCE)])
+    hold(mut thread, thread.instance("android.app.ActivityThread", [("mNewActivities", 5)]))
+    assert failure(thread)?.contains("ActivityThread.mNewActivities")
+
+    let animated = phone_sample(4)
+    let _ = animated.class("java.lang.ref.Reference", OBJECT, [("referent", INT)])
+    let _ = animated.class("java.lang.ref.WeakReference", "java.lang.ref.Reference", [])
+    let _ = animated.class("android.animation.ObjectAnimator", OBJECT, [("mTarget", REFERENCE)])
+    let weak = animated.instance("java.lang.ref.WeakReference", [])
+    hold(mut animated, animated.instance("android.animation.ObjectAnimator", [("mTarget", weak)]))
+    assert failure(animated)?.contains("Reference.referent")
+
+    let safe_entry = r"androidx.arch.core.internal.SafeIterableMap$Entry"
+    for (key_type, value_type, wrong) in [(INT, REFERENCE, "mKey"), (REFERENCE, INT, "mValue"), (REFERENCE, REFERENCE, "")] {
+        let map = phone_sample(4)
+        let _ = map.class(safe_entry, OBJECT, [("mKey", key_type), ("mValue", value_type), ("mNext", REFERENCE)])
+        let _ = map.class("androidx.arch.core.internal.SafeIterableMap", OBJECT, [("mStart", REFERENCE)])
+        hold(mut map, map.instance("androidx.arch.core.internal.SafeIterableMap", [("mStart", map.instance(safe_entry, []))]))
+        let why = failure(map)?
+        assert why.contains(wrong) && why.is_empty() == wrong.is_empty()
+    }
+}
+
+test "an entry of a weak map must say whether its key is null" {
+    for (is_harmony, has_mark, referent_type, fails) in [(true, false, REFERENCE, true), (true, true, INT, false), (false, false, INT, true), (false, false, REFERENCE, false)] {
+        let sample = phone_sample(4)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", referent_type)])
+        let entry_fields: Vec<(str, u8)> = [("value", REFERENCE), ("next", REFERENCE), (if has_mark { "isNull" } else { "other" }, BOOLEAN)]
+        let _ = sample.class(WEAK_ENTRY, "java.lang.ref.Reference", entry_fields)
+        let table = if is_harmony { "elementData" } else { "table" }
+        let _ = sample.class_with_statics("java.util.WeakHashMap", OBJECT, [(table.clone(), REFERENCE)], [("NULL_KEY", REFERENCE, 0)])
+        let entry = sample.instance(WEAK_ENTRY, [("referent", item(mut sample))])
+        hold(mut sample, sample.instance("java.util.WeakHashMap", [(table, sample.object_array(ARRAY, [entry]))]))
+        assert (failure(sample)? != "") == fails
+    }
+}

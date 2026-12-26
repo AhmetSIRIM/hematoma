@@ -40,7 +40,7 @@ pub fn ReferenceReader.read_virtual<E>(mut reader: ReferenceReader, mut heap: he
     let class = heap.class_of(instance)?
     match virtual_reader {
         .NewActivities(list) => {
-            let .Some(record) = reader.target_of(mut heap, instance, list)? else { return }
+            let .Some(record) = reader.reference_of(mut heap, instance, list)? else { return }
             reader.new_activities = .Some(record)
             let .Some(place) = heap.place(class, list)? else { return }
             follow(Reference {
@@ -89,7 +89,7 @@ pub fn ReferenceReader.read_virtual<E>(mut reader: ReferenceReader, mut heap: he
             if heap.class_of(holder)? != weak_reference {
                 return
             }
-            let .Some(found) = reader.target_of(mut heap, holder, referent)? else { return }
+            let .Some(found) = reader.reference_of(mut heap, holder, referent)? else { return }
             follow(Reference {
                 object: found
                 is_low_priority: true
@@ -101,6 +101,8 @@ pub fn ReferenceReader.read_virtual<E>(mut reader: ReferenceReader, mut heap: he
             let node = reader.instance_of(mut heap, instance, first)?
             let watch = LoopWatch.from(node ?? 0)
             while node is .Some(found) {
+                let _ = reader.reference_of(mut heap, found, key)?
+                let _ = reader.reference_of(mut heap, found, value)?
                 reader.read_entry<E>(mut heap, found, class, key, value, follow)?
                 node = reader.next_of(mut heap, found, next, mut watch)?
             }
@@ -175,13 +177,18 @@ pub fn ReferenceReader.read_virtual<E>(mut reader: ReferenceReader, mut heap: he
                 while node is .Some(found) {
                     let key = heap.need(found, referent)?
                     let is_null = match null_key {
-                        .IsObject(id) => key.bits == id
-                        .IsMarked(field) => heap.is_true(found, field)?
+                        .IsObject(id) => {
+                            if !(key.value_type is .Reference) {
+                                fail heap.wrong_field(found, referent, "a reference")
+                            }
+                            key.bits == id
+                        }
+                        .IsMarked(field) => heap.need(found, field)?.as_bool() ?? false
                     }
                     // A key that is gone makes Shark skip the value.
                     if is_null || !key.is_null() {
                         if reader.target_of(mut heap, found, value)? is .Some(element) {
-                            follow(entry(element, class, .ValueOf(if is_null { 0 } else { key.bits })))?
+                            follow(entry(element, class, .ValueOf(if is_null { 0 } else { key.as_id() ?? 0 })))?
                         }
                     }
                     node = reader.next_of(mut heap, found, next, mut watch)?
@@ -223,6 +230,15 @@ priv fn ReferenceReader.target_of(mut reader: ReferenceReader, mut heap: heap.He
     }
     let value = heap.need(instance, key)?
     heap.target(value)?
+}
+
+/// Like `target_of`, but fails when the field holds something else than a reference.
+priv fn ReferenceReader.reference_of(mut reader: ReferenceReader, mut heap: heap.Heap, instance: u32, key: heap.FieldKey) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let target = reader.target_of(mut heap, instance, key)?
+    if target.is_none() && !(heap.need(instance, key)?.value_type is .Reference) {
+        fail heap.wrong_field(instance, key, "a reference")
+    }
+    target
 }
 
 /// What the list holds for a field, or `None` when it holds nothing or no object of the heap dump.
