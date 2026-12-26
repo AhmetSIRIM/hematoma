@@ -20,7 +20,7 @@ Leaking objects: 2
 
 The exit code is 0 when all is well, 1 when the file cannot be read or something in it is broken, and 2 for wrong
 usage. An object that Shark cannot judge, such as a view without a context, stops hematoma too, with a message that
-names the object.
+says what is wrong with it.
 
 ## How it is built
 
@@ -39,7 +39,12 @@ A heap dump is untrusted input, so every length in it is checked before it is us
 - Ids of 1 or 2 bytes are refused. No known runtime writes them, and Shark's index does not support them either.
 - A dump where the parents of a class lead back to it is refused. Shark would follow them forever. So is a class
   with thousands of parents, which no real app has.
+
+The rest matters only for dumps that no known runtime writes:
+
 - Some broken records are read differently, so one of the two may refuse a dump that the other reads: heap info
   in a dump with 8-byte ids, class names in a record of the wrong length, instance fields of an unknown type, and
   instances or arrays of 2 GiB or more.
-- A dump that names a class but holds none is read. Shark fails on it.
+- A dump that names a class but holds none, or that has an instance of a class with the id 0, is read. Shark fails.
+- When two instances share an id, each is judged by its own fields. Shark can read the fields of the first twice.
+- In a desktop dump, a class name that mixes `/` and `.` is not taken for the Android class of that name.
