@@ -1,0 +1,28 @@
+namespace hprof
+
+test "reads one after the other take more and more at once, and a jump little" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("a.hprof", Vec.filled(4 * WINDOW_LEN, 7u8))?
+        let file = HeapFile.open("a.hprof")?
+        defer HeapFile.close(move file)
+        // Each jump lands just before the end of the window, so the second read crosses it.
+        for i in 1..5u64 {
+            let at = i * 150_000
+            assert file.read_u8(at)? == 7
+            assert file.window.len() == JUMP_LEN
+            let _ = file.read_u32(at + JUMP_LEN - 2)?
+            assert file.window.len() == 8 * JUMP_LEN
+        }
+        let _ = file.read_u8(100)?
+        let refills: u64 = 0
+        let window_at = file.window_at
+        for at in 100..file.len {
+            let _ = file.read_u8(at)?
+            if file.window_at != window_at {
+                window_at = file.window_at
+                refills += 1
+            }
+        }
+        assert refills < 12
+    }
+}

@@ -3,7 +3,7 @@ namespace hprof
 /// Positions in a file are kept in 32 bits, so a longer file is refused.
 pub const MAX_FILE_LEN: u64 = 4_294_967_295
 
-/// How much is read at once while moving through the file from front to back.
+/// How much is read at once, at most, while moving through the file from front to back.
 const WINDOW_LEN: u64 = 262_144
 
 /// How much is read after a jump, when the next read may be somewhere else again.
@@ -93,7 +93,10 @@ priv fn HeapFile.move_window(mut file: HeapFile, at: u64, count: u64) needs { st
         fail .CutShort(at)
     }
     let is_next = at >= file.window_at && at <= file.window_at + file.window.len()
-    let wanted = std.num.max(count, if is_next { WINDOW_LEN } else { JUMP_LEN })
+    // A record after a jump can cross the end of the window. That alone does not mean that the reads
+    // go on from there, so the window grows in steps.
+    let ahead = if is_next { std.num.min(WINDOW_LEN, 8 * file.window.len()) } else { JUMP_LEN }
+    let wanted = std.num.max(count, std.num.max(ahead, JUMP_LEN))
     let len = std.num.min(wanted, file.len - at)
     file.window.clear()
     file.window_at = at
