@@ -1,0 +1,5 @@
+/// Reads heap dumps in the hprof format into an index that is small and quick to search.
+Package {
+    name: "hprof"
+    caps: [.Fs]
+}
