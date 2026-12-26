@@ -1,7 +1,7 @@
 namespace heap
 
 /// The elements of an object array or a primitive array in the file.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub struct Array {
     /// Where the first element starts.
     pub at: u64

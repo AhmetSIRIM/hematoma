@@ -35,7 +35,7 @@ pub fn DumpHeader.read(mut file: HeapFile) -> DumpHeader needs { std.sys.Fs } fa
 }
 
 /// The type of a field, a static field or an array element.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub enum ValueType {
     Reference
     Boolean

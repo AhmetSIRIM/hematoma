@@ -1,7 +1,7 @@
 namespace heap
 
 /// Where the text of a Java string is. Finding it does not read the text, which can be long.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub struct JavaText {
     /// An array of chars or of bytes in UTF-8.
     priv array: Array
