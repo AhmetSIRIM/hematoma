@@ -113,3 +113,19 @@ test "a context or a receiver without a name fails for every package with it" {
         assert lines.len() == 1 && lines[0].contains("has no name")
     }
 }
+
+test "an error about shared entries names the map at hand" {
+    let sample = receiver_sample()
+    let app = sample.instance("p.App", [])
+    // A context at the end, and one that leads to nothing.
+    let odd: Vec<Vec<u64>> = [[app], [app, 0]]
+    for entries in odd {
+        let array = sample.object_array(OBJECT, entries)
+        let maps = [sample.instance("android.util.ArrayMap", [("mArray", array)]) for _ in 0..2]
+        let packages = [sample.instance(LOADED_APK, [("mReceivers", map)]) for map in maps]
+        let answers = said_in_turn(sample, packages)?
+        for i in 0..maps.len() {
+            assert answers[i][0].contains("of object ${heap.hex(maps[i])} is not")
+        }
+    }
+}
