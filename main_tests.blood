@@ -53,7 +53,7 @@ test "a missing or damaged file gives one line and exit code 1" {
     }
 }
 
-test "a directory and a file over 4 GiB are refused" {
+test "a directory, a pipe and a file over 4 GiB are refused" {
     provide { std.sys.Host } {
         let folder = std.r#test.TempDir.with_prefix("hematoma")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -62,6 +62,15 @@ test "a directory and a file over 4 GiB are refused" {
         provide { std.sys.Stdio.Capture } {
             assert run(["summary", path]) == 1
             assert std.sys.Stdio.Capture.stderr_text()?.contains("too large: 4294967296 bytes")
+        }
+        // Nothing writes to this pipe, so a plain open would wait forever.
+        let pipe = folder.join("pipe.hprof")?
+        provide { std.sys.SystemProcess } {
+            make_pipe(pipe)?
+        }
+        provide { std.sys.Stdio.Capture } {
+            assert run(["summary", pipe]) == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("not a regular file")
         }
         provide { std.sys.Stdio.Capture } {
             assert run(["summary", folder.path()]) == 1
@@ -75,4 +84,10 @@ fn write_empty_file(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.Io
     let file = std.sys.Fs.open(path, .Truncate)?
     defer std.sys.Fs.close_quiet(move file)
     std.sys.Fs.truncate(file, len)?
+}
+
+fn make_pipe(path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("mkfifo")
+    std.sys.arg(mut command, path)
+    let _ = std.sys.Process.run(command)?
 }

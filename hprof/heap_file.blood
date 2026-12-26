@@ -20,7 +20,8 @@ pub linear struct HeapFile {
 
 pub fn HeapFile.open(path: str) -> HeapFile needs { std.sys.Fs } fails { DumpError } {
     try {
-        let fd = std.sys.Fs.open(path, .Read)?
+        // Opening a named pipe would wait for a writer. For a regular file this changes nothing.
+        let fd = std.sys.Fs.open(path, .ReadNonBlock)?
         errdefer std.sys.Fs.close_quiet(move fd)
         let stat = std.sys.Fs.stat_fd(fd)?
         if stat.kind != .File {
