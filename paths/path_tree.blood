@@ -1,0 +1,84 @@
+namespace paths
+
+/// The paths that go into the report. The search gives each object one place before it, so all
+/// paths together are a tree.
+pub struct PathTree {
+    /// For each step, its object. A step comes after the one before it on its path.
+    objects: Vec<u32>
+    /// For each step, the step before it, or `NONE` for the first one of a path.
+    before: Vec<u32>
+    /// For each step, whether a reference with a low priority is not the one that holds it.
+    is_raised: Vec<bool>
+    /// The last steps in the order in which the search found them.
+    ends: Vec<u32>
+}
+
+/// Instead of a step, for a leaking object and all behind it.
+priv const LEFT_OUT: u32 = 0xffff_fffe
+
+pub fn PathTree.new(tree: DominatorTree, came_from: [u32], found: [u32]) -> PathTree {
+    let paths = PathTree { objects: [], before: [], is_raised: [], ends: [] }
+    // For the number of an object on a path, its step.
+    let steps: Map<u32, u32> = Map.new()
+    let walked: Vec<u32> = []
+    for end in found {
+        let before = hprof.NONE
+        let next = end
+        while next != 0 {
+            if steps.get_cloned(next) is .Some(step) {
+                before = step
+                break
+            }
+            walked.push(next)
+            next = came_from[next.to_u64()] & ~IS_RAISED
+        }
+        while (try walked.pop()) is .Ok(number) {
+            if before == LEFT_OUT {
+                steps.insert(number, LEFT_OUT)
+                continue
+            }
+            paths.objects.push(tree.objects[number.to_u64()])
+            paths.before.push(before)
+            paths.is_raised.push(came_from[number.to_u64()] & IS_RAISED != 0)
+            before = (paths.objects.len() - 1).to_u32()
+            steps.insert(number, before)
+        }
+        if before != LEFT_OUT {
+            paths.ends.push(before)
+            // The search visits a leaking object before those behind it.
+            steps.insert(end, LEFT_OUT)
+        }
+    }
+    paths
+}
+
+/// The last steps in the order of Shark's report. It goes down the tree and takes the ways from
+/// each object in the order in which the search found something behind them.
+pub fn PathTree.ends_in_order(paths: PathTree) -> Vec<u32> {
+    let count = paths.objects.len()
+    // The ways from step `i` are at `i`, and those from the roots at the end.
+    let first_way = Vec.filled(count + 1, hprof.NONE)
+    let next_way = Vec.filled(count, hprof.NONE)
+    let i = count
+    while i > 0 {
+        i -= 1
+        let place = std.num.min(paths.before[i].to_u64(), count)
+        next_way[i] = first_way[place]
+        first_way[place] = i.to_u32()
+    }
+    let ends: Vec<u32> = []
+    let waiting: Vec<u32> = [first_way[count]]
+    while (try waiting.pop()) is .Ok(step) {
+        if step == hprof.NONE {
+            continue
+        }
+        waiting.push(next_way[step.to_u64()])
+        let below = first_way[step.to_u64()]
+        if below == hprof.NONE {
+            ends.push(step)
+        } else {
+            waiting.push(below)
+        }
+    }
+    ends
+}

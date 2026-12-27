@@ -1,0 +1,185 @@
+namespace paths
+
+/// A reference that does not count like the others.
+pub struct ReferenceMatcher {
+    pub pattern: ReferencePattern
+    pub effect: MatcherEffect
+    /// The matcher counts on a device that is like any of these.
+    pub devices: Vec<Devices>
+}
+
+pub enum ReferencePattern {
+    InstanceField { class: str, field: str }
+    StaticField { class: str, field: str }
+    /// A global variable in native code that holds an object of this class.
+    NativeGlobal { class: str }
+    /// A local variable on the stack of the thread with this name.
+    JavaLocal { thread: str }
+}
+
+pub enum MatcherEffect {
+    /// The reference does not keep an object in memory, or only for a moment.
+    Ignored
+    /// The reference is a known bug of Android or a library, so any other path is better.
+    LibraryLeak { description: str }
+}
+
+/// Devices with an SDK version from `first_sdk` to `last_sdk`. An empty text stands for any.
+pub struct Devices {
+    pub manufacturer: str
+    pub build_id: str
+    pub first_sdk: i32
+    pub last_sdk: i32
+}
+
+impl std.Show for ReferencePattern {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .InstanceField { class, field } => s.push("instance field $class#$field")
+            .StaticField { class, field } => s.push("static field $class#$field")
+            .NativeGlobal(class) => s.push("native global variable referencing $class")
+            .JavaLocal(thread) => s.push("local variable on thread $thread")
+        }
+    }
+}
+
+priv fn library_leak(move pattern: ReferencePattern, move devices: Vec<Devices>, description: str) -> ReferenceMatcher {
+    ReferenceMatcher { pattern, effect: .LibraryLeak(description.clone()), devices }
+}
+
+priv fn ignored(move pattern: ReferencePattern) -> ReferenceMatcher {
+    ReferenceMatcher { pattern, effect: .Ignored, devices: [any_device()] }
+}
+
+priv const FIRST: i32 = -2_147_483_648
+priv const LATEST: i32 = 2_147_483_647
+
+priv fn any_device() -> Devices {
+    sdk(FIRST, LATEST)
+}
+
+priv fn sdk(first_sdk: i32, last_sdk: i32) -> Devices {
+    Devices { manufacturer: "", build_id: "", first_sdk, last_sdk }
+}
+
+priv fn made_by(manufacturer: str, first_sdk: i32, last_sdk: i32) -> Devices {
+    Devices { manufacturer: manufacturer.clone(), ..sdk(first_sdk, last_sdk) }
+}
+
+priv fn with_build(build_id: str, first_sdk: i32, last_sdk: i32) -> Devices {
+    Devices { build_id: build_id.clone(), ..sdk(first_sdk, last_sdk) }
+}
+
+// From AndroidReferenceMatchers.kt and JdkReferenceMatchers.kt of Shark, https://github.com/square/leakcanary, under the license in licenses/shark.txt.
+pub fn reference_matchers() -> Vec<ReferenceMatcher> {
+    [
+        library_leak(.InstanceField { class: "android.permission.PermissionControllerManager", field: "mContext" }, [sdk(29, LATEST)], PERMISSION_CONTROLLER_MANAGER)
+        library_leak(.InstanceField { class: r"android.app.Activity$1", field: r"this$0" }, [sdk(29, 29)], IREQUEST_FINISH_CALLBACK)
+        library_leak(.InstanceField { class: "android.app.ActivityThread", field: "mNewActivities" }, [sdk(19, LATEST)], ACTIVITY_THREAD_M_NEW_ACTIVITIES)
+        library_leak(.InstanceField { class: r"android.widget.Editor$SpanController", field: r"this$0" }, [sdk(FIRST, 19)], SPAN_CONTROLLER)
+        library_leak(.InstanceField { class: r"android.widget.Editor$EasyEditSpanController", field: r"this$0" }, [sdk(FIRST, 19)], SPAN_CONTROLLER)
+        library_leak(.StaticField { class: "android.media.session.MediaSessionLegacyHelper", field: "sInstance" }, [sdk(21, 21)], MEDIA_SESSION_LEGACY_HELPER_SINSTANCE)
+        library_leak(.StaticField { class: "android.text.TextLine", field: "sCached" }, [sdk(FIRST, 22)], TEXT_LINE_SCACHED)
+        library_leak(.InstanceField { class: "android.os.Message", field: "obj" }, [sdk(FIRST, 30)], BLOCKING_QUEUE)
+        library_leak(.InstanceField { class: "android.view.inputmethod.InputMethodManager", field: "mNextServedView" }, [sdk(15, 35)], INPUT_METHOD_MANAGER_SERVED_VIEW)
+        library_leak(.InstanceField { class: "android.view.inputmethod.InputMethodManager", field: "mServedView" }, [sdk(15, 28)], INPUT_METHOD_MANAGER_SERVED_VIEW)
+        library_leak(.InstanceField { class: "android.view.inputmethod.InputMethodManager", field: "mServedInputConnection" }, [sdk(15, 27)], INPUT_METHOD_MANAGER_SERVED_VIEW)
+        library_leak(.InstanceField { class: "android.view.inputmethod.InputMethodManager", field: "mLastSrvView" }, [made_by("HUAWEI", 23, 28)], INPUT_METHOD_MANAGER_LAST_VIEW)
+        library_leak(.InstanceField { class: "android.view.inputmethod.InputMethodManager", field: "mCurRootView" }, [sdk(15, 28)], INPUT_METHOD_MANAGER_ROOT_VIEW)
+        library_leak(.InstanceField { class: "android.view.inputmethod.InputMethodManager", field: "mImeInsetsConsumer" }, [sdk(30, LATEST)], INPUT_METHOD_MANAGER_INSETS)
+        library_leak(.InstanceField { class: "android.hardware.input.InputManager", field: "mLateInitContext" }, [sdk(33, 33)], INPUT_MANAGER_M_LATE_INIT_CONTEXT)
+        library_leak(.InstanceField { class: r"android.animation.LayoutTransition$1", field: r"val$parent" }, [sdk(14, 22)], LAYOUT_TRANSITION)
+        library_leak(.InstanceField { class: r"android.view.textservice.SpellCheckerSession$1", field: r"this$0" }, [sdk(16, 24)], SPELL_CHECKER_SESSION)
+        library_leak(.InstanceField { class: r"android.widget.SpellChecker$1", field: r"this$0" }, [sdk(22, 22)], SPELL_CHECKER)
+        library_leak(.InstanceField { class: "android.support.v7.internal.widget.ActivityChooserModel", field: "mActivityChoserModelPolicy" }, [sdk(15, 22)], ACTIVITY_CHOOSE_MODEL)
+        library_leak(.InstanceField { class: "android.widget.ActivityChooserModel", field: "mActivityChoserModelPolicy" }, [any_device()], ACTIVITY_CHOOSE_MODEL)
+        library_leak(.InstanceField { class: r"android.media.projection.MediaProjection$MediaProjectionCallback", field: r"this$0" }, [sdk(22, 28)], MEDIA_PROJECTION_CALLBACK)
+        library_leak(.InstanceField { class: r"android.speech.SpeechRecognizer$InternalListener", field: r"this$0" }, [sdk(FIRST, 20)], SPEECH_RECOGNIZER)
+        library_leak(.NativeGlobal(r"android.accounts.AccountManager$AmsTask$Response"), [sdk(5, LATEST)], ACCOUNT_MANAGER_AMS_TASK_RESPONSE)
+        library_leak(.InstanceField { class: "android.media.MediaScannerConnection", field: "mContext" }, [sdk(FIRST, 22)], MEDIA_SCANNER_CONNECTION)
+        library_leak(.InstanceField { class: "android.os.UserManager", field: "mContext" }, [sdk(18, 25)], USER_MANAGER_SINSTANCE)
+        library_leak(.InstanceField { class: r"android.appwidget.AppWidgetHost$Callbacks", field: r"this$0" }, [sdk(FIRST, 21)], APP_WIDGET_HOST_CALLBACKS)
+        library_leak(.InstanceField { class: r"android.media.AudioManager$1", field: r"this$0" }, [sdk(FIRST, 22)], AUDIO_MANAGER)
+        library_leak(.InstanceField { class: r"android.widget.Editor$Blink", field: r"this$0" }, [sdk(FIRST, 23)], EDITTEXT_BLINK_MESSAGEQUEUE)
+        library_leak(.InstanceField { class: "android.net.ConnectivityManager", field: "sInstance" }, [sdk(FIRST, 23)], CONNECTIVITY_MANAGER_SINSTANCE)
+        library_leak(.InstanceField { class: "android.view.accessibility.AccessibilityNodeInfo", field: "mOriginalText" }, [sdk(26, 27)], ACCESSIBILITY_NODE_INFO_MORIGINALTEXT)
+        library_leak(.InstanceField { class: r"android.app.assist.AssistStructure$ViewNodeText", field: "mText" }, [sdk(24, LATEST)], ASSIST_STRUCTURE)
+        library_leak(.InstanceField { class: r"android.widget.AccessibilityIterators$LineTextSegmentIterator", field: "mLayout" }, [sdk(27, 27)], ACCESSIBILITY_ITERATORS)
+        library_leak(.InstanceField { class: "android.hardware.biometrics.BiometricPrompt", field: "mFingerprintManager" }, [sdk(28, 28)], BIOMETRIC_PROMPT)
+        library_leak(.InstanceField { class: r"android.widget.Magnifier$InternalPopupWindow", field: "mCallback" }, [sdk(28, 28)], MAGNIFIER)
+        library_leak(.InstanceField { class: "com.android.internal.policy.BackdropFrameRenderer", field: "mDecorView" }, [sdk(24, 26)], BACKDROP_FRAME_RENDERER_MDECORVIEW)
+        library_leak(.InstanceField { class: r"android.view.ViewGroup$ViewLocationHolder", field: "mRoot" }, [sdk(28, 28)], VIEWLOCATIONHOLDER_ROOT)
+        library_leak(.InstanceField { class: "android.view.accessibility.AccessibilityNodeIdManager", field: "mIdsToViews" }, [sdk(28, 29)], ACCESSIBILITY_NODE_ID_MANAGER)
+        library_leak(.InstanceField { class: "android.speech.tts.TextToSpeech", field: "mContext" }, [sdk(24, 24)], TEXT_TO_SPEECH)
+        library_leak(.InstanceField { class: "android.speech.tts.TtsEngines", field: "mContext" }, [sdk(24, 24)], TEXT_TO_SPEECH)
+        library_leak(.NativeGlobal(r"android.view.inputmethod.InputMethodManager$ControlledInputConnectionWrapper"), [any_device()], CONTROLLED_INPUT_CONNECTION_WRAPPER)
+        library_leak(.NativeGlobal(r"android.widget.Toast$TN"), [any_device()], TOAST_TN)
+        library_leak(.InstanceField { class: r"android.app.ApplicationPackageManager$HasSystemFeatureQuery", field: r"this$0" }, [sdk(29, 29)], APPLICATION_PACKAGE_MANAGER_HAS_SYSTEM_FEATURE_QUERY)
+        library_leak(.InstanceField { class: r"android.companion.CompanionDeviceService$Stub", field: r"this$0" }, [sdk(31, 31)], COMPANION_DEVICE_SERVICE_STUB)
+        library_leak(.NativeGlobal("android.graphics.animation.RenderNodeAnimator"), [sdk(31, 32)], RENDER_NODE_ANIMATOR)
+        library_leak(.NativeGlobal(r"android.media.PlayerBase$1"), [sdk(24, 27)], PLAYER_BASE)
+        library_leak(.InstanceField { class: r"android.window.WindowOnBackInvokedDispatcher$OnBackInvokedCallbackWrapper", field: "mCallback" }, [with_build("TPP2.220218.008", 32, 32)], WINDOW_ON_BACK_INVOKED_DISPATCHER_STUB)
+        library_leak(.InstanceField { class: r"ConnectivityManager$CallbackHandler", field: r"this$0" }, [sdk(33, 33)], CONNECTIVITY_MANAGER_CALLBACK_HANDLER)
+        library_leak(.InstanceField { class: r"android.nfc.cardemulation.HostApduService$MsgHandler", field: r"this$0" }, [sdk(29, 33)], HOST_ADPU_SERVICE_MSG_HANDLER)
+        library_leak(.NativeGlobal(r"android.app.AppOpsManager$3"), [sdk(31, 32)], APP_OPS_MANAGER_CALLBACK_STUB)
+        library_leak(.InstanceField { class: "android.view.ViewGroup", field: "mPreSortedChildren" }, [sdk(30, 30)], VIEW_GROUP_M_PRE_SORTED_CHILDREN)
+        library_leak(.InstanceField { class: "android.view.ViewGroup", field: "mCurrentDragChild" }, [sdk(29, 30)], VIEW_GROUP_M_CURRENT_DRAG_CHILD)
+        library_leak(.InstanceField { class: r"android.view.View$$ExternalSyntheticLambda3", field: r"f$0" }, [sdk(26, 34)], VIEW_TOOLTIP_CALLBACK)
+        library_leak(.InstanceField { class: "android.app.ActivityTransitionState", field: "mExitingToView" }, [sdk(28, 29)], ACTIVITY_TRANSITION_STATE_M_EXITING_TO_VIEW)
+        library_leak(.InstanceField { class: "android.animation.AnimationHandler", field: "mAnimatorRequestors" }, [sdk(33, 33)], ANIMATION_HANDLER_ANIMATOR_REQUESTORS)
+        library_leak(.StaticField { class: "com.facebook.flipper.plugins.inspector.descriptors.ApplicationDescriptor", field: "editedDelegates" }, [any_device()], FLIPPER_APPLICATION_DESCRIPTOR)
+        library_leak(.NativeGlobal(r"android.app.UiModeManager$1"), [sdk(34, 34)], UI_MODE_MANAGER)
+        library_leak(.StaticField { class: "com.samsung.android.smartclip.SpenGestureManager", field: "mContext" }, [made_by("samsung", 19, 19)], SPEN_GESTURE_MANAGER)
+        library_leak(.InstanceField { class: "android.sec.clipboard.ClipboardUIManager", field: "mContext" }, [made_by("samsung", 19, 21)], CLIPBOARD_UI_MANAGER_SINSTANCE)
+        library_leak(.NativeGlobal(r"com.samsung.android.content.clipboard.SemClipboardManager$1"), [made_by("samsung", 19, 28)], SEM_CLIPBOARD_MANAGER_MCONTEXT)
+        library_leak(.NativeGlobal(r"com.samsung.android.content.clipboard.SemClipboardManager$3"), [made_by("samsung", 19, 28)], SEM_CLIPBOARD_MANAGER_MCONTEXT)
+        library_leak(.InstanceField { class: "android.sec.clipboard.ClipboardExManager", field: "mContext" }, [made_by("samsung", 23, 23)], CLIPBOARD_EX_MANAGER_CONTEXT)
+        library_leak(.InstanceField { class: "android.sec.clipboard.ClipboardExManager", field: "mPersonaManager" }, [made_by("samsung", 23, 23)], CLIPBOARD_EX_MANAGER_PERSONA)
+        library_leak(.InstanceField { class: r"android.widget.TextView$IClipboardDataPasteEventImpl", field: r"this$0" }, [made_by("samsung", 22, 22)], CLIPBOARD_PASTE_EVENT)
+        library_leak(.InstanceField { class: "com.samsung.android.emergencymode.SemEmergencyManager", field: "mContext" }, [made_by("samsung", 19, 24)], SEM_EMERGENCY_MANAGER_MCONTEXT)
+        library_leak(.InstanceField { class: "com.samsung.android.knox.SemPersonaManager", field: "mContext" }, [made_by("samsung", 24, 24)], "")
+        library_leak(.InstanceField { class: "android.app.SemAppIconSolution", field: "mContext" }, [made_by("samsung", 28, 29)], "")
+        library_leak(.StaticField { class: "com.android.org.chromium.android_webview.AwResource", field: "sResources" }, [made_by("samsung", 19, 19)], "")
+        library_leak(.StaticField { class: "android.widget.TextView", field: "mLastHoveredView" }, [made_by("samsung", 19, 31)], TEXT_VIEW_MLAST_HOVERED_VIEW)
+        library_leak(.InstanceField { class: "android.os.PersonaManager", field: "mContext" }, [made_by("samsung", 19, 19)], PERSONA_MANAGER)
+        library_leak(.InstanceField { class: "android.content.res.Resources", field: "mContext" }, [made_by("samsung", 19, 19)], RESOURCES_MCONTEXT)
+        library_leak(.InstanceField { class: "android.view.ViewConfiguration", field: "mContext" }, [made_by("samsung", 19, 19)], VIEW_CONFIGURATION_MCONTEXT)
+        library_leak(.StaticField { class: "android.media.AudioManager", field: "mContext_static" }, [made_by("samsung", 19, 19)], AUDIO_MANAGER_MCONTEXT_STATIC)
+        library_leak(.StaticField { class: "android.app.ActivityManager", field: "mContext" }, [made_by("samsung", 22, 23)], ACTIVITY_MANAGER_CONTEXT)
+        library_leak(.StaticField { class: "android.widget.TextView", field: "mTargetView" }, [made_by("samsung", 27, 27)], STATIC_MTARGET_VIEW)
+        library_leak(.InstanceField { class: "com.android.internal.policy.MultiWindowDecorSupport", field: "mWindow" }, [made_by("samsung", 26, 29)], MULTI_WINDOW_DECOR_SUPPORT_MWINDOW)
+        library_leak(.InstanceField { class: "android.view.inputmethod.InputMethodManager", field: "mCurrentInputConnection" }, [made_by("samsung", 28, 30)], IMM_CURRENT_INPUT_CONNECTION)
+        library_leak(.StaticField { class: "android.gestureboost.GestureBoostManager", field: "mContext" }, [made_by("HUAWEI", 24, 25)], GESTURE_BOOST_MANAGER)
+        library_leak(.StaticField { class: "android.widget.BubblePopupHelper", field: "sHelper" }, [made_by("LGE", 19, 22)], BUBBLE_POPUP_HELPER_SHELPER)
+        library_leak(.InstanceField { class: "com.lge.systemservice.core.LGContext", field: "mContext" }, [made_by("LGE", 21, 21)], LGCONTEXT_MCONTEXT)
+        library_leak(.InstanceField { class: "com.lge.systemservice.core.SmartCoverManager", field: "mContext" }, [made_by("LGE", 27, 27)], SMART_COVER_MANAGER)
+        library_leak(.InstanceField { class: "android.view.inputmethod.InputMethodManager", field: "mLastFocusView" }, [made_by("LGE", 29, 29)], IMM_LAST_FOCUS_VIEW)
+        library_leak(.InstanceField { class: r"com.nvidia.ControllerMapper.MapperClient$ServiceClient", field: r"this$0" }, [made_by("NVIDIA", 19, 19)], MAPPER_CLIENT)
+        library_leak(.StaticField { class: "android.hardware.SystemSensorManager", field: "mAppContextImpl" }, [made_by("LENOVO", 19, 19), made_by("vivo", 22, 22)], SYSTEM_SENSOR_MANAGER_MAPPCONTEXTIMPL)
+        library_leak(.StaticField { class: "android.app.Instrumentation", field: "mRecommendActivity" }, [made_by("Meizu", 21, 22)], INSTRUMENTATION_RECOMMEND_ACTIVITY)
+        library_leak(.InstanceField { class: r"android.app.admin.DevicePolicyManager$SettingsObserver", field: r"this$0" }, [made_by("motorola", 19, 22)], DEVICE_POLICY_MANAGER_SETTINGS_OBSERVER)
+        library_leak(.InstanceField { class: "android.app.ExtendedStatusBarManager", field: "mContext" }, [made_by("SHARP", 30, LATEST)], EXTENDED_STATUS_BAR_MANAGER)
+        library_leak(.StaticField { class: "com.oneplus.util.OemSceneCallBlocker", field: "sContext" }, [made_by("OnePlus", 28, 28)], OEM_SCENE_CALL_BLOCKER)
+        library_leak(.StaticField { class: "android.os.PerfMonitor", field: "mLastCallback" }, [made_by("OnePlus", 30, 30)], PERF_MONITOR_LAST_CALLBACK)
+        library_leak(.InstanceField { class: "android.text.method.TextKeyListener", field: "mContext" }, [made_by("Razer", 28, 28)], RAZER_TEXT_KEY_LISTENER_MCONTEXT)
+        library_leak(.StaticField { class: "android.content.res.ResourcesImpl", field: "mAppContext" }, [made_by("HMD Global", 30, LATEST), made_by("INFINIX", 30, LATEST), made_by("LENOVO", 30, LATEST), made_by("TES", 30, LATEST), made_by("Xiaomi", 30, LATEST), made_by("motorola", 30, LATEST), made_by("realme", 30, LATEST)], XIAOMI_RESOURCES_IMPL)
+        ignored(.InstanceField { class: "java.lang.ref.WeakReference", field: "referent" })
+        ignored(.InstanceField { class: "leakcanary.KeyedWeakReference", field: "referent" })
+        ignored(.InstanceField { class: "java.lang.ref.SoftReference", field: "referent" })
+        ignored(.InstanceField { class: "java.lang.ref.PhantomReference", field: "referent" })
+        ignored(.InstanceField { class: "java.lang.ref.Finalizer", field: "prev" })
+        ignored(.InstanceField { class: "java.lang.ref.Finalizer", field: "element" })
+        ignored(.InstanceField { class: "java.lang.ref.Finalizer", field: "next" })
+        ignored(.InstanceField { class: "java.lang.ref.FinalizerReference", field: "prev" })
+        ignored(.InstanceField { class: "java.lang.ref.FinalizerReference", field: "element" })
+        ignored(.InstanceField { class: "java.lang.ref.FinalizerReference", field: "next" })
+        ignored(.InstanceField { class: "sun.misc.Cleaner", field: "prev" })
+        ignored(.InstanceField { class: "sun.misc.Cleaner", field: "next" })
+        ignored(.JavaLocal("FinalizerWatchdogDaemon"))
+        ignored(.JavaLocal("main"))
+        ignored(.JavaLocal("LeakCanary-Heap-Dump"))
+        ignored(.InstanceField { class: "leakcanary.internal.InternalLeakCanary", field: "resumedActivity" })
+        ignored(.InstanceField { class: "leakcanary.internal.InternalLeakCanary", field: "application" })
+        ignored(.InstanceField { class: r"android.view.Choreographer$FrameDisplayEventReceiver", field: "mMessageQueue" })
+    ]
+}

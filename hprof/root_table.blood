@@ -10,10 +10,13 @@ pub struct GcRoot {
     pub thread: u32
 }
 
-/// The roots that Shark follows: first the system classes by id, each of them once, then the
-/// others in the order of the file. A dump can hold millions of them, so they are kept short.
+/// The roots that Shark follows: first the system classes in the order of Shark's hash table, each
+/// of them once, then the others in the order of the file. A dump can hold millions of them, so
+/// they are kept short.
 pub struct RootTable {
     priv system_class_ids: IdColumn
+    /// The same ids in ascending order.
+    priv sorted_class_ids: IdColumn
     priv other_ids: IdColumn
     priv other_kinds: Vec<RootKind>
     /// As long as the last root with a thread needs it to be.
@@ -39,7 +42,7 @@ pub fn RootTable.count(roots: RootTable, kind: RootKind) -> u64 {
 }
 
 pub fn RootTable.has_system_class(roots: RootTable, id: u64) -> bool {
-    roots.system_class_ids.has_sorted(id)
+    roots.sorted_class_ids.has_sorted(id)
 }
 
 /// Collects the roots in the order of the file.
@@ -51,6 +54,7 @@ pub fn RootTableBuilder.new(id_size: u64) -> RootTableBuilder {
     RootTableBuilder {
         roots: RootTable {
             system_class_ids: IdColumn.with_capacity(id_size, 0)
+            sorted_class_ids: IdColumn.with_capacity(id_size, 0)
             other_ids: IdColumn.with_capacity(id_size, 0)
             other_kinds: []
             other_threads: []
@@ -64,7 +68,7 @@ pub fn RootTableBuilder.push(mut builder: RootTableBuilder, root: GcRoot) {
         return
     }
     if root.kind == .StickyClass {
-        builder.roots.system_class_ids.push(root.id)
+        builder.roots.sorted_class_ids.push(root.id)
         return
     }
     if root.thread != 0 {
@@ -79,7 +83,10 @@ pub fn RootTableBuilder.push(mut builder: RootTableBuilder, root: GcRoot) {
 
 pub fn RootTableBuilder.finish(move builder: RootTableBuilder) -> RootTable {
     let RootTableBuilder { roots } = move builder
-    // Some dumps repeat a system class thousands of times.
-    roots.system_class_ids.sort_distinct()
+    // Shark's table starts with room for 4. Some dumps repeat a system class thousands of times.
+    for place in places_in_shark_order(roots.sorted_class_ids, 4) {
+        roots.system_class_ids.push(roots.sorted_class_ids.at(place.to_u64()))
+    }
+    roots.sorted_class_ids.sort_distinct()
     roots
 }

@@ -1,0 +1,202 @@
+namespace probe
+
+const USAGE: str = "usage: probe [--visits] [--every N] [--any-build] <file.hprof>..."
+
+/// Prints the paths in each heap dump in the format of compare/PathOracle.java, which describes
+/// the options.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let with_visits = false
+    let any_build = false
+    let every: u64 = 0
+    let files: Vec<str> = []
+    let expects_number = false
+    for arg in std.os.args() {
+        if expects_number {
+            let .Some(number) = (try std.num.parse_u64(arg)).ok() else {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2
+            }
+            every = number
+            expects_number = false
+        } else if arg == "--visits" {
+            with_visits = true
+        } else if arg == "--any-build" {
+            any_build = true
+        } else if arg == "--every" {
+            expects_number = true
+        } else {
+            files.push(arg.clone())
+        }
+    }
+    if files.is_empty() || expects_number {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    for file in files {
+        try { print_file(file, with_visits, every, any_build)? } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("cannot write: $kind")
+                return 1
+            }
+        }
+    }
+    0
+}
+
+/// What there is to print about a heap dump.
+priv struct FoundPaths {
+    paths: paths.LeakPaths
+    /// For each step.
+    sizes: Vec<paths.RetainedSize>
+    /// The texts of the first steps, as many as `MOST_KEPT` allows.
+    texts: Vec<str>
+}
+
+/// Bytes of text that are kept in memory. Only a heap dump with very long names has more, and
+/// those are read again when they are printed.
+priv const MOST_KEPT: u64 = 1 << 26
+
+/// Bytes that are written at once.
+priv const BLOCK_LEN: u64 = 1 << 20
+
+/// Collects text and writes it in blocks.
+priv struct BlockWriter {
+    waiting: str
+}
+
+priv fn BlockWriter.add(mut writer: BlockWriter, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    writer.waiting.push(text)
+    if writer.waiting.len() >= BLOCK_LEN {
+        writer.flush()?
+    }
+}
+
+priv fn BlockWriter.flush(mut writer: BlockWriter) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(writer.waiting)?
+    writer.waiting = ""
+}
+
+priv fn print_file(file: str, with_visits: bool, every: u64, any_build: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Heap dump: ${std.path.file_name(file) ?? file}\n")?
+    try {
+        let dump = heap.Heap.open(file)?
+        defer heap.Heap.close(move dump)
+        let found = find_paths(mut dump, every, any_build)?
+        let writer = BlockWriter { waiting: "" }
+        if with_visits {
+            print_visits(mut writer, dump, found.paths.tree)?
+        }
+        print_paths(mut writer, mut dump, found)?
+        writer.flush()?
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind }
+        why => {
+            std.sys.Stdio.eprintln("$file: $why")
+            std.sys.Stdio.write_out("Failed\n")?
+        }
+    }
+}
+
+priv fn find_paths(mut dump: heap.Heap, every: u64, any_build: bool) -> FoundPaths needs { std.sys.Fs } fails { heap.HeapError } {
+    let leaking = if every > 0 { each_nth(dump.index.objects, every) } else { leaks.find_leaking_objects(mut dump)? }
+    let paths = paths.find_leak_paths(mut dump, leaking, build_of(mut dump, any_build)?)?
+    let sizes = paths.retained_sizes(mut dump, [step.object for step in paths.steps])?
+    let found = FoundPaths { paths, sizes, texts: [] }
+    // A step can still fail when it is named, and then nothing else is printed.
+    let kept: u64 = 0
+    for i in 0..found.sizes.len() {
+        let text = step_text(mut dump, found, i)?
+        kept += text.len()
+        if kept <= MOST_KEPT {
+            found.texts.push(text)
+        }
+    }
+    found
+}
+
+priv fn print_visits(mut writer: BlockWriter, dump: heap.Heap, tree: paths.DominatorTree) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for number in 1..tree.objects.len() {
+        let below = tree.dominators[number]
+        let dominator = if below == 0 { 0i64 } else { dump.signed_id(tree.objects[below.to_u64()]) }
+        writer.add("visit @${dump.signed_id(tree.objects[number])} below @$dominator\n")?
+    }
+}
+
+priv fn print_paths(mut writer: BlockWriter, mut dump: heap.Heap, found: FoundPaths) needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
+    writer.add("Paths: ${found.paths.ends.len()}\n")?
+    for end in found.paths.ends {
+        for step in found.paths.steps_of(end) {
+            if found.texts.get_view(step.to_u64()) is .Some(text) {
+                writer.add(text)?
+            } else {
+                writer.add(step_text(mut dump, found, step.to_u64())?)?
+            }
+        }
+    }
+    writer.add("Unreachable objects: ${found.paths.unreachable.len()}\n")?
+    for object in found.paths.unreachable {
+        writer.add("@${dump.signed_id(object)}\n")?
+    }
+}
+
+/// With `any_build`, a heap dump that does not come from Android counts as one of SDK 0.
+priv fn build_of(mut dump: heap.Heap, any_build: bool) -> paths.AndroidBuild needs { std.sys.Fs } fails { heap.HeapError } {
+    if any_build && dump.class_named(dump.name("android.os.Build")?).is_none() {
+        return paths.AndroidBuild { manufacturer: "", id: "", sdk: 0 }
+    }
+    paths.AndroidBuild.read(mut dump)?
+}
+
+/// Each n-th object, counted in the order of Shark: by kind and then by id. Of objects that share
+/// an id it is the one that a reference finds.
+priv fn each_nth(objects: hprof.ObjectTable, every: u64) -> Vec<u32> {
+    let kinds: [hprof.ObjectKind; 4] = [.Class, .Instance, .ObjectArray, .PrimitiveArray]
+    let chosen: Vec<u32> = []
+    let is_chosen = paths.ObjectSet.new(objects.len())
+    let place: u64 = 0
+    for kind in kinds {
+        for i in 0..objects.len() {
+            if objects.kind(i.to_u32()) == kind {
+                if place % every == 0 {
+                    let object = objects.find(objects.id(i.to_u32())) ?? i.to_u32()
+                    if is_chosen.insert(object) {
+                        chosen.push(object)
+                    }
+                }
+                place += 1
+            }
+        }
+    }
+    chosen
+}
+
+priv fn step_text(mut dump: heap.Heap, found: FoundPaths, i: u64) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let size = found.sizes[i]
+    let text = ""
+    let known = Option<u32>.None
+    match found.paths.steps[i].link {
+        .Root { root, library_leak } => {
+            text.push("Root ${root.kind.name()}")
+            known = library_leak
+        }
+        .Reference(reference) => {
+            let kind = match reference.kind {
+                .InstanceField => "INSTANCE_FIELD"
+                .StaticField => "STATIC_FIELD"
+                .Local => "LOCAL"
+                .ArrayEntry => "ARRAY_ENTRY"
+            }
+            text.push("  $kind ${dump.class_name(reference.class)?} ${reference.read_name(mut dump)?}")
+            known = reference.library_leak
+        }
+    }
+    text.push(" to @${dump.signed_id(found.paths.steps[i].object)}, ${size.bytes} bytes in ${size.count}")
+    if known is .Some(place) {
+        let matcher = found.paths.matchers.get_view(place.to_u64())
+        if matcher is .Some(leak) && leak.effect is .LibraryLeak(description) {
+            text.push(", known as ${leak.pattern}: $description")
+        }
+    }
+    text.push("\n")
+    text
+}

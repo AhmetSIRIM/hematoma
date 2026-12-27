@@ -1,0 +1,97 @@
+namespace paths
+
+/// The shortest path from the roots to each leaking object, as Shark finds them.
+pub struct LeakPaths {
+    /// The objects on all paths, each of them once and after the one before it on its path.
+    pub steps: Vec<PathStep>
+    /// For each path the place in `steps` of its last object, the leaking one. They are in the
+    /// order of a report. A path that leads through another leaking object is left out.
+    pub ends: Vec<u32>
+    /// Leaking objects that no path leads to, in the order of a report.
+    pub unreachable: Vec<u32>
+    /// The table that `library_leak` is a place in.
+    pub matchers: Vec<ReferenceMatcher>
+    pub tree: DominatorTree
+}
+
+pub struct PathStep {
+    pub object: u32
+    /// The place in `steps` of the object before this one, or `None` when a root holds it.
+    pub before: Option<u32>
+    pub link: PathLink
+}
+
+/// What holds an object on a path.
+@derive(Copy)
+pub enum PathLink {
+    Root { root: hprof.GcRoot, library_leak: Option<u32> }
+    Reference { reference: PathReference }
+}
+
+@derive(Copy)
+pub struct PathReference {
+    pub kind: ReferenceKind
+    /// The class that declares the field, or the class of the array, collection or thread.
+    pub class: u32
+    pub library_leak: Option<u32>
+    /// Its name is read when it is printed, because many references can share a long one.
+    origin: ReferenceOrigin
+}
+
+@derive(Copy, Eq)
+pub enum ReferenceKind {
+    InstanceField
+    StaticField
+    Local
+    ArrayEntry
+}
+
+/// Finds the paths to these objects. `build` says which of the known leaks can be in the dump.
+pub fn find_leak_paths(mut dump: heap.Heap, leaking: [u32], build: AndroidBuild) -> LeakPaths needs { std.sys.Fs } fails { heap.HeapError } {
+    let matchers = reference_matchers()
+    let reader = ReferenceReader.new(mut dump, matchers, build, heap.parents_first(dump.index.classes))?
+    let roots = start_roots(mut dump, reader.matchers, reader.locals)?
+    let PathSearch { tree, came_from, found, .. } = PathSearch.run(mut dump, mut reader, roots, leaking)?
+    let path_tree = PathTree.new(tree, came_from, found)
+    LeakPaths {
+        steps: path_steps(mut dump, mut reader, path_tree, roots)?
+        ends: path_tree.ends_in_order()
+        unreachable: unreachable_objects(dump.index.objects, tree, leaking, found)
+        matchers
+        tree
+    }
+}
+
+/// The places in `steps` of the objects on a path, from the root to the leaking object.
+pub fn LeakPaths.steps_of(paths: LeakPaths, end: u32) -> Vec<u32> {
+    let steps: Vec<u32> = []
+    let next: Option<u32> = .Some(end)
+    while next is .Some(step) {
+        steps.push(step)
+        next = paths.steps[step.to_u64()].before
+    }
+    steps.reverse()
+    steps
+}
+
+/// Shark goes through the leaking objects by kind.
+priv fn unreachable_objects(objects: hprof.ObjectTable, tree: DominatorTree, leaking: [u32], found: [u32]) -> Vec<u32> {
+    let is_found = ObjectSet.new(objects.len())
+    for number in found {
+        let _ = is_found.insert(tree.objects[number.to_u64()])
+    }
+    let keys: Vec<u64> = []
+    for object in leaking {
+        if !is_found.contains(object) {
+            let kind: u64 = match objects.kind(object) {
+                .Class => 0
+                .Instance => 1
+                .ObjectArray => 2
+                .PrimitiveArray => 3
+            }
+            keys.push((kind << 32) | object.to_u64())
+        }
+    }
+    keys.sort_u64()
+    [(key & 0xffff_ffff).to_u32() for key in keys]
+}

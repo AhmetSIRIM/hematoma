@@ -1,0 +1,203 @@
+namespace paths
+
+/// The fields that lead out of the instances of each class, in the order in which Shark follows
+/// them. It is worked out once for each class that has instances with all these fields, so the
+/// layouts of all classes together do not need much more memory than these instances take in the
+/// file.
+pub struct FieldLayouts {
+    by_class: Vec<ClassLayout>
+    fields: Vec<LayoutField>
+    lineages: ClassLineages
+    /// For the name of each field that holds a reference, its place in the order of Java.
+    name_ranks: Vec<u32>
+    /// Names of classes whose instances lead nowhere: strings, numbers and the like.
+    value_classes: Vec<u32>
+    /// Instances of this size or less have no fields besides those of `java.lang.Object`.
+    bare_size: i32
+}
+
+@derive(Copy)
+pub struct ClassLayout {
+    first: u32
+    count: u32
+    /// Bytes from the first value of an instance to the end of the last reference, also of one
+    /// that is ignored. `NOT_KNOWN` until the class is looked at.
+    needed_len: u32
+    is_listed: bool
+}
+
+const NOT_KNOWN: u32 = 0xffff_ffff
+
+/// A field that holds a reference.
+@derive(Copy)
+priv struct LayoutField {
+    /// Bytes from the first value of the instance to this one.
+    offset: u32
+    declaring: u32
+    /// `NONE` when the heap dump does not hold it. Shark needs it only for a reference that is not
+    /// null.
+    name: u32
+    /// The library leak that this field is known for, or `NONE`, or `NAMELESS`.
+    matcher: u32
+}
+
+const NAMELESS: u32 = 0xffff_fffe
+
+/// The classes that wrap one value.
+priv const WRAPPER_CLASSES: [str; 8] = [
+    "java.lang.Boolean", "java.lang.Character", "java.lang.Float", "java.lang.Double",
+    "java.lang.Byte", "java.lang.Short", "java.lang.Integer", "java.lang.Long",
+]
+
+pub fn FieldLayouts.new(mut heap: heap.Heap, matchers: ActiveMatchers, parents_first: [u32]) -> FieldLayouts needs { std.sys.Fs } fails { heap.HeapError } {
+    let value_classes = names_of_class(mut heap, "java.lang.String")?
+    for class in WRAPPER_CLASSES {
+        for name in names_of_class(mut heap, class)? {
+            value_classes.push(name)
+        }
+    }
+    let object_class = heap.class_named(heap.name("java.lang.Object")?)
+    let bare_size: i32 = 0
+    if object_class is .Some(class) {
+        // On Android each object starts with the id of its class and a lock.
+        let android_size = heap.index.header.id_size.to_u32() + 4
+        if heap.index.classes.fields_len(class) == android_size {
+            bare_size = android_size.to_i32()
+        }
+    }
+    FieldLayouts {
+        by_class: Vec.filled(heap.index.classes.len(), ClassLayout { first: 0, count: 0, needed_len: NOT_KNOWN, is_listed: false })
+        fields: []
+        lineages: ClassLineages.new(heap, matchers, parents_first, object_class)
+        name_ranks: rank_field_names(mut heap)?
+        value_classes: move value_classes
+        bare_size
+    }
+}
+
+priv fn rank_field_names(mut heap: heap.Heap) -> Vec<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let is_wanted = Vec.filled(heap.index.texts.len(), false)
+    for class in 0..heap.index.classes.len() {
+        for field in heap.index.classes.fields(class.to_u32()) {
+            if field.value_type is .Reference && field.name != hprof.NONE {
+                is_wanted[field.name.to_u64()] = true
+            }
+        }
+    }
+    let names: Vec<u32> = [i.to_u32() for i in 0..is_wanted.len() if is_wanted[i]]
+    let texts: Vec<str> = []
+    for name in names {
+        texts.push(text_of(mut heap, name)?)
+    }
+    let of_texts = java_ranks(texts)
+    let ranks = Vec.filled(heap.index.texts.len(), 0u32)
+    for i in 0..names.len() {
+        ranks[names[i].to_u64()] = of_texts[i]
+    }
+    ranks
+}
+
+priv fn text_of(mut heap: heap.Heap, text: u32) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    try { std.text.from_utf8_lossy(heap.index.texts.bytes(mut heap.file, text)?) } catch { why => fail .Unusable(why) }
+}
+
+/// The layout for an instance. Fails when the instance is too short for it. `len_at` is where the
+/// length of its values is.
+@inline
+pub fn FieldLayouts.of(mut layouts: FieldLayouts, mut heap: heap.Heap, instance: u32, class: u32, len_at: u64) -> ClassLayout needs { std.sys.Fs } fails { heap.HeapError } {
+    let layout = layouts.by_class[class.to_u64()]
+    if layout.needed_len == NOT_KNOWN {
+        layout = layouts.look_at(heap, class)?
+    }
+    if layout.needed_len == 0 {
+        return layout
+    }
+    if number_at(mut heap.file, len_at)? < layout.needed_len.to_u64() {
+        fail .ShortInstance(heap.id(instance))
+    }
+    if layout.is_listed { layout } else { layouts.list_fields(heap, class) }
+}
+
+/// Where the length of the values of an instance is. They come right after it.
+@inline
+pub fn values_len_at(heap: heap.Heap, instance: u32) -> u64 {
+    heap.index.objects.position(instance) + 2 * heap.index.header.id_size + 4
+}
+
+/// Finds out how long the instances of a class must be.
+@inline(never)
+priv fn FieldLayouts.look_at(mut layouts: FieldLayouts, dump: heap.Heap, class: u32) -> ClassLayout fails { heap.HeapError } {
+    let classes = dump.index.classes
+    let .Some(name) = classes.name(class) else { fail .NoName(classes.id(class)) }
+    let layout = ClassLayout { first: 0, count: 0, needed_len: 0, is_listed: false }
+    if !layouts.value_classes.contains(name) && classes.instance_size(class).to_i32() > layouts.bare_size {
+        let lineage = layouts.lineages.of(class)
+        if lineage.gap != hprof.NONE {
+            let id = classes.id(lineage.gap)
+            fail if classes.name(lineage.gap).is_none() { heap.HeapError.NoName(id) } else { heap.HeapError.NoParent(id) }
+        }
+        // More than that fits into no file.
+        layout.needed_len = std.num.min(lineage.references_end, (NOT_KNOWN - 1).to_u64()).to_u32()
+    }
+    layouts.by_class[class.to_u64()] = layout
+    layout
+}
+
+/// Lists the fields of a class and its parents in the order of their names.
+@inline(never)
+priv fn FieldLayouts.list_fields(mut layouts: FieldLayouts, heap: heap.Heap, class: u32) -> ClassLayout {
+    let classes = heap.index.classes
+    let first = layouts.fields.len()
+    let known = layouts.lineages.matchers_of(class)
+    let fields: Vec<LayoutField> = []
+    // Fields with the same name stay in the order of the file.
+    let order: Vec<u64> = []
+    let needed_len = layouts.by_class[class.to_u64()].needed_len
+    let next = layouts.lineages.of(class).referring
+    while next != hprof.NONE {
+        let declaring = next
+        let offset = (layouts.lineages.of(class).values_len - layouts.lineages.of(declaring).values_len).to_u32()
+        for field in classes.fields(declaring) {
+            if offset >= needed_len {
+                // Many classes can share a parent with a long row of numbers after its last reference.
+                break
+            }
+            if field.value_type is .Reference {
+                let of_name = known.find_index { m => m.field == field.name }
+                let matcher = if field.name == hprof.NONE { NAMELESS } else if of_name is .Some(i) { known[i].matcher } else { hprof.NONE }
+                let is_ignored = of_name.is_some() && matcher == hprof.NONE
+                if !is_ignored {
+                    order.push((layouts.rank_of(field.name) << 32) | fields.len())
+                    fields.push(LayoutField { offset, declaring, name: field.name, matcher })
+                }
+            }
+            offset += field.value_type.size(heap.index.header.id_size).to_u32()
+        }
+        next = if classes.parent(declaring) is .Some(parent) { layouts.lineages.of(parent).referring } else { hprof.NONE }
+    }
+    order.sort_u64()
+    for key in order {
+        layouts.fields.push(fields[key & 0xffff_ffff])
+    }
+    let layout = ClassLayout { first: first.to_u32(), count: fields.len().to_u32(), is_listed: true, ..layouts.by_class[class.to_u64()] }
+    layouts.by_class[class.to_u64()] = layout
+    layout
+}
+
+@inline
+priv fn FieldLayouts.rank_of(layouts: FieldLayouts, name: u32) -> u64 {
+    if name == hprof.NONE { 0 } else { layouts.name_ranks[name.to_u64()].to_u64() }
+}
+
+/// Where the layout of the class has a field, or `None` when it leaves the field out.
+@inline
+pub fn FieldLayouts.place_in(layouts: FieldLayouts, class: u32, place: heap.FieldPlace) -> Option<u64> {
+    let layout = layouts.by_class[class.to_u64()]
+    let fields = layouts.fields.view_of()[layout.first.to_u64()..(layout.first + layout.count).to_u64()]
+    if fields.len() <= 8 {
+        return fields.find_index { field => field.offset == place.offset }
+    }
+    let wanted = (layouts.rank_of(place.name) << 32) | place.offset.to_u64()
+    let i = fields.partition_point { field => ((layouts.rank_of(field.name) << 32) | field.offset.to_u64()) < wanted }
+    if i < fields.len() && fields[i].offset == place.offset { .Some(i) } else { .None }
+}

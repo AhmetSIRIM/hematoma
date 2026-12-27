@@ -1,0 +1,36 @@
+namespace paths
+
+/// A reference from one object to another, as Shark follows it.
+@derive(Copy)
+pub struct Reference {
+    object: u32
+    /// Shark follows these only when no other references are left.
+    is_low_priority: bool
+    /// The object is a part of a collection, so its own references are not followed.
+    is_leaf: bool
+    origin: ReferenceOrigin
+}
+
+/// What a reference is called in a report. It holds numbers, because few references get there.
+@derive(Copy)
+pub enum ReferenceOrigin {
+    /// `matcher` is the place of a library leak in the table, or `NONE`.
+    InstanceField { declaring: u32, name: u32, matcher: u32 }
+    StaticField { declaring: u32, name: u32, matcher: u32 }
+    /// A local variable of a thread with this class.
+    Local { class: u32, matcher: u32 }
+    /// An element of an array or a collection with this class.
+    Entry { class: u32, name: EntryName }
+}
+
+@derive(Copy)
+pub enum EntryName {
+    Index { i: u64 }
+    /// A key of a map. Shark gives all of them the same name.
+    Key
+    /// An element of a set, also with the same name for all.
+    Element
+    /// The value of a map with the key that has this id, or 0 for null. A weak map can hold a key
+    /// that is not in the heap dump, which Shark notices only when it names the value.
+    ValueOf { key: u64 }
+}

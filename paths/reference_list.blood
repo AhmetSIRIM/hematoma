@@ -1,0 +1,147 @@
+namespace paths
+
+/// Where the fields of every instance and the elements of every object array lead, read in one
+/// pass over the file. The search jumps from object to object, and reading each of them from the
+/// file at that moment would take much longer than the search itself.
+///
+/// An object has one entry for each field of its layout or each element, in this order. The nulls
+/// at the end are left out.
+pub struct ReferenceList {
+    /// Where the entries of each object start, and at the end where the last ones end.
+    starts: Vec<u32>
+    entries: Vec<u32>
+}
+
+/// An entry holds the number of an object. A file has less than 2^29 objects, because each takes
+/// more than 8 bytes in at most 4 GiB. So the upper bits are free for this flag, which marks a
+/// known library leak, and the highest numbers for the values below.
+priv const LOW_PRIORITY: u32 = 0x8000_0000
+priv const ENTRY_OBJECT: u32 = 0x1fff_ffff
+
+priv const NULL_ENTRY: u32 = 0x1fff_ffff
+/// The heap dump does not hold the object.
+priv const MISSING_ENTRY: u32 = 0x1fff_fffe
+/// Stands for all fields of an instance that cannot be read. Only the search knows if it matters.
+priv const BROKEN_ENTRY: u32 = 0x1fff_fffd
+
+/// How many elements of an array are held in memory at once.
+priv const ELEMENTS_AT_ONCE: u64 = 8192
+
+@inline
+pub fn ReferenceList.start(list: ReferenceList, object: u32) -> u64 {
+    list.starts[object.to_u64()].to_u64()
+}
+
+@inline
+pub fn ReferenceList.end(list: ReferenceList, object: u32) -> u64 {
+    list.starts[object.to_u64() + 1].to_u64()
+}
+
+/// The entry for a field or element of the object, without its flag.
+@inline
+pub fn ReferenceList.entry(list: ReferenceList, object: u32, i: u64) -> u32 {
+    let at = list.start(object) + i
+    if at < list.end(object) { list.entries[at] & ENTRY_OBJECT } else { NULL_ENTRY }
+}
+
+pub fn ReferenceList.read(mut heap: heap.Heap, mut layouts: FieldLayouts) -> ReferenceList needs { std.sys.Fs } fails { heap.HeapError } {
+    let count = heap.index.objects.len()
+    // Room for the most entries the file can hold. Only the part that is used costs memory.
+    let most = heap.file.len / heap.index.header.id_size
+    let list = ReferenceList { starts: Vec.with_capacity(count + 1), entries: Vec.with_capacity(most) }
+    for i in 0..count {
+        let object = i.to_u32()
+        let start = list.entries.len()
+        list.starts.push(start.to_u32())
+        match heap.index.objects.kind(object) {
+            .Class | .PrimitiveArray => continue
+            .Instance => list.push_fields(mut heap, mut layouts, object)?
+            .ObjectArray => list.push_elements(mut heap, object)?
+        }
+        let end = list.entries.len()
+        while end > start && list.entries[end - 1] == NULL_ENTRY {
+            end -= 1
+        }
+        list.entries.truncate(end)
+    }
+    list.starts.push(list.entries.len().to_u32())
+    list
+}
+
+@inline
+priv fn ReferenceList.push_fields(mut list: ReferenceList, mut heap: heap.Heap, mut layouts: FieldLayouts, instance: u32) needs { std.sys.Fs } fails { heap.HeapError } {
+    let layout = Option<ClassLayout>.None
+    let len_at = values_len_at(heap, instance)
+    if heap.index.objects.class(instance) is .Some(class) {
+        layout = usable_layout(mut heap, mut layouts, instance, class, len_at)?
+    }
+    let .Some(ClassLayout { first, count, needed_len, .. }) = layout else {
+        list.entries.push(BROKEN_ENTRY)
+        return
+    }
+    if count == 0 {
+        return
+    }
+    let ids = heap.index.header.id_size
+    let values = view_at(mut heap.file, len_at + 4, needed_len.to_u64())?
+    let start = list.entries.len()
+    for field in layouts.fields.view_of()[first.to_u64()..(first + count).to_u64()] {
+        let entry = entry_of(heap.index.objects, id_in(values, field.offset.to_u64(), ids))
+        if field.matcher == hprof.NONE {
+            list.entries.push(entry)
+        } else if field.matcher != NAMELESS {
+            list.entries.push(entry | LOW_PRIORITY)
+        } else if entry == NULL_ENTRY {
+            list.entries.push(entry)
+        } else {
+            list.entries.truncate(start)
+            list.entries.push(BROKEN_ENTRY)
+            return
+        }
+    }
+}
+
+/// The layout for an instance, or `None` when Shark fails at its fields.
+@inline
+priv fn usable_layout(mut dump: heap.Heap, mut layouts: FieldLayouts, instance: u32, class: u32, len_at: u64) -> Option<ClassLayout> needs { std.sys.Fs } fails { heap.HeapError } {
+    try { .Some(layouts.of(mut dump, instance, class, len_at)?) } catch {
+        heap.HeapError.NoName(_) | heap.HeapError.NoParent(_) | heap.HeapError.ShortInstance(_) => .None
+        why => fail why
+    }
+}
+
+priv fn ReferenceList.push_elements(mut list: ReferenceList, mut heap: heap.Heap, array: u32) needs { std.sys.Fs } fails { heap.HeapError } {
+    let ids = heap.index.header.id_size
+    let at = heap.index.objects.position(array) + ids + 4
+    let count = number_at(mut heap.file, at)?
+    let first_at = at + 4 + ids
+    let done: u64 = 0
+    while done < count {
+        let next = std.num.min(count - done, ELEMENTS_AT_ONCE)
+        let elements = view_at(mut heap.file, first_at + done * ids, next * ids)?
+        for i in 0..next {
+            list.entries.push(entry_of(heap.index.objects, id_in(elements, i * ids, ids)))
+        }
+        done += next
+    }
+}
+
+@inline
+priv fn entry_of(objects: hprof.ObjectTable, id: u64) -> u32 {
+    if id == 0 { NULL_ENTRY } else { objects.find(id) ?? MISSING_ENTRY }
+}
+
+@inline
+priv fn id_in(bytes: [u8], at: u64, id_size: u64) -> u64 {
+    if id_size == 4 { std.bytes.load_u32_be(bytes, at).to_u64() } else { std.bytes.load_u64_be(bytes, at) }
+}
+
+@inline
+priv fn number_at(mut file: hprof.HeapFile, at: u64) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
+    try { file.read_u32(at)?.to_u64() } catch { why => fail .Unusable(why) }
+}
+
+@inline
+priv fn view_at(mut file: hprof.HeapFile, at: u64, len: u64) -> [u8] needs { std.sys.Fs } fails { heap.HeapError } {
+    try { file.view(at, len)? } catch { why => fail .Unusable(why) }
+}

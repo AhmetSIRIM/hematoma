@@ -1,0 +1,69 @@
+namespace paths
+
+/// The matchers that count for one heap dump, found by the numbers of its names. A library leak is
+/// given as its place in the table, and `NONE` stands for a reference that is ignored.
+pub struct ActiveMatchers {
+    /// For the name of a class, the matchers of the fields it declares.
+    instance_fields: Map<u32, Vec<FieldMatcher>>
+    static_fields: Map<u32, Vec<FieldMatcher>>
+    /// For the name of a class.
+    native_globals: Map<u32, u32>
+    /// The name of each thread with its matcher.
+    java_locals: Vec<(str, u32)>
+}
+
+@derive(Copy)
+pub struct FieldMatcher {
+    field: u32
+    matcher: u32
+}
+
+pub fn ActiveMatchers.new(mut heap: heap.Heap, matchers: [ReferenceMatcher], build: AndroidBuild) -> ActiveMatchers needs { std.sys.Fs } fails { heap.HeapError } {
+    let active = ActiveMatchers { instance_fields: Map.new(), static_fields: Map.new(), native_globals: Map.new(), java_locals: [] }
+    for i in 0..matchers.len() {
+        if !matchers[i].devices.any({ devices => devices.include(build) }) {
+            continue
+        }
+        let matcher = if matchers[i].effect is .Ignored { hprof.NONE } else { i.to_u32() }
+        match matchers[i].pattern {
+            .InstanceField { class, field } => add_field(mut active.instance_fields, mut heap, class, field, matcher)?
+            .StaticField { class, field } => add_field(mut active.static_fields, mut heap, class, field, matcher)?
+            .NativeGlobal(class) => {
+                for name in names_of_class(mut heap, class)? {
+                    active.native_globals.insert(name, matcher)
+                }
+            }
+            .JavaLocal(thread) => active.java_locals.push((thread.clone(), matcher))
+        }
+    }
+    active
+}
+
+priv fn add_field(mut fields: Map<u32, Vec<FieldMatcher>>, mut heap: heap.Heap, class: str, field: str, matcher: u32) needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(name) = text_number(mut heap, field)? else { return }
+    for class_name in names_of_class(mut heap, class)? {
+        let known = fields.get_cloned(class_name) ?? []
+        known.push(FieldMatcher { field: name, matcher })
+        fields.insert(class_name, move known)
+    }
+}
+
+/// The names in the heap dump that Shark reads as the name of this class. A desktop JVM writes
+/// slashes between the packages, but Shark takes dots too.
+priv fn names_of_class(mut heap: heap.Heap, class: str) -> Vec<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let names: Vec<u32> = []
+    if text_number(mut heap, class)? is .Some(dotted) {
+        names.push(dotted)
+    }
+    if !heap.index.header.is_android && class.contains(".") {
+        if text_number(mut heap, class.replace(".", "/"))? is .Some(written) {
+            names.push(written)
+        }
+    }
+    names
+}
+
+/// The number of a text in the index, or `None` when the heap dump does not hold it.
+priv fn text_number(mut heap: heap.Heap, text: str) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    try { heap.index.texts.find_bytes(mut heap.file, text)? } catch { why => fail .Unusable(why) }
+}

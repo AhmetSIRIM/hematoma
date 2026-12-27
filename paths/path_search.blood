@@ -1,0 +1,144 @@
+namespace paths
+
+/// The search from the roots to all objects, first through normal references and then through
+/// those with a low priority.
+pub struct PathSearch {
+    tree: DominatorTree
+    /// For each number in the tree, the number of the object before it on its path.
+    came_from: Vec<u32>
+    /// The numbers of the leaking objects in the order in which the search visits them.
+    found: Vec<u32>
+    priv is_leaking: ObjectSet
+    /// Objects that wait in the queue for low priority.
+    priv waits_low: ObjectSet
+    priv queue: ObjectQueue
+    priv low_queue: ObjectQueue
+    /// Once the normal queue is empty, all objects go to the other one, for good.
+    priv is_low_only: bool
+}
+
+/// Marks in `came_from` an object that was found first through a reference with a low priority and
+/// then through a normal one, which is the one on its path.
+pub const IS_RAISED: u32 = 0x8000_0000
+
+/// Two lists take less memory than a ring that has to grow by copying.
+priv struct ObjectQueue {
+    current: Vec<u32>
+    next_place: u64
+    later: Vec<u32>
+}
+
+pub fn ObjectQueue.new() -> ObjectQueue {
+    ObjectQueue { current: [], next_place: 0, later: [] }
+}
+
+@inline
+pub fn ObjectQueue.push(mut queue: ObjectQueue, object: u32) {
+    queue.later.push(object)
+}
+
+@inline
+pub fn ObjectQueue.pop(mut queue: ObjectQueue) -> Option<u32> {
+    if queue.next_place == queue.current.len() {
+        if queue.later.is_empty() {
+            return .None
+        }
+        std.mem.swap(mut queue.current, mut queue.later)
+        queue.later.clear()
+        queue.next_place = 0
+    }
+    queue.next_place += 1
+    .Some(queue.current[queue.next_place - 1])
+}
+
+pub fn PathSearch.run(mut heap: heap.Heap, mut reader: ReferenceReader, roots: [StartRoot], leaking: [u32]) -> PathSearch needs { std.sys.Fs } fails { heap.HeapError } {
+    let count = heap.index.objects.len()
+    let search = PathSearch {
+        tree: DominatorTree.new(count)
+        came_from: Vec.with_capacity(count + 1)
+        found: []
+        is_leaking: ObjectSet.new(count)
+        waits_low: ObjectSet.new(count)
+        queue: ObjectQueue.new()
+        low_queue: ObjectQueue.new()
+        is_low_only: false
+    }
+    search.came_from.push(0)
+    for object in leaking {
+        let _ = search.is_leaking.insert(object)
+    }
+    for root in roots {
+        search.reach(root.object, 0, root.is_low_priority, false)
+    }
+    while search.next_object() is .Some(object) {
+        let from = search.tree.number_of(object)
+        if search.is_leaking.contains(object) {
+            search.found.push(from)
+        }
+        if reader.is_plain(heap, object) && reader.is_readable(object) {
+            if heap.index.objects.kind(object) is .ObjectArray && reader.wrapper_arrays.include(mut heap, heap.class_of(object)?)? {
+                continue
+            }
+            let is_instance = heap.index.objects.kind(object) is .Instance
+            for at in reader.list.start(object)..reader.list.end(object) {
+                let entry = reader.list.entries[at]
+                let target = entry & ENTRY_OBJECT
+                if target < MISSING_ENTRY {
+                    search.reach(target, from, entry & LOW_PRIORITY != 0, false)
+                } else if target == MISSING_ENTRY && is_instance {
+                    // Reading the instance again tells which object is missing.
+                    reader.read<heap.HeapError>(mut heap, object) { _ => {} }?
+                }
+            }
+        } else {
+            reader.read<heap.HeapError>(mut heap, object) { reference =>
+                search.reach(reference.object, from, reference.is_low_priority, reference.is_leaf)
+            }?
+        }
+    }
+    search
+}
+
+@inline
+priv fn PathSearch.next_object(mut search: PathSearch) -> Option<u32> {
+    if !search.is_low_only {
+        if search.queue.pop() is .Some(object) {
+            return .Some(object)
+        }
+        search.is_low_only = true
+    }
+    while search.low_queue.pop() is .Some(object) {
+        if search.waits_low.contains(object) {
+            return .Some(object)
+        }
+    }
+    .None
+}
+
+/// Takes note of a reference to an object from the one with the number `from`.
+@inline
+priv fn PathSearch.reach(mut search: PathSearch, object: u32, from: u32, is_low_priority: bool, is_leaf: bool) {
+    let is_low = is_low_priority || search.is_low_only
+    let number = search.tree.number_of(object)
+    if number == 0 {
+        search.tree.add(object, from)
+        search.came_from.push(from)
+        // Nothing is followed from here, also not when a normal reference leads here later.
+        if is_leaf && !search.is_leaking.contains(object) {
+            return
+        }
+        if is_low {
+            let _ = search.waits_low.insert(object)
+            search.low_queue.push(object)
+        } else {
+            search.queue.push(object)
+        }
+        return
+    }
+    search.tree.join(number, from)
+    if !is_low && search.waits_low.contains(object) && (!is_leaf || search.is_leaking.contains(object)) {
+        search.waits_low.remove(object)
+        search.came_from[number.to_u64()] = from | IS_RAISED
+        search.queue.push(object)
+    }
+}

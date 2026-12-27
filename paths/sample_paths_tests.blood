@@ -1,0 +1,136 @@
+namespace paths
+
+const REFERENCE: u8 = 2
+const BOOLEAN: u8 = 4
+const INT: u8 = 10
+const LONG: u8 = 11
+
+const OBJECT: str = "java.lang.Object"
+const ARRAY: str = "java.lang.Object[]"
+
+/// A dump of a Samsung phone with SDK 30.
+fn phone_sample(id_size: u64) -> heap.SampleHeap {
+    sample_of(id_size, "samsung", "R1", 30)
+}
+
+fn sample_of(id_size: u64, manufacturer: str, build_id: str, sdk: u64) -> heap.SampleHeap {
+    let sample = heap.SampleHeap.new(id_size)
+    let _ = sample.class(ARRAY, OBJECT, [])
+    let maker = sample.string(manufacturer)
+    let build = sample.string(build_id)
+    let _ = sample.class_with_statics("android.os.Build", OBJECT, [], [("MANUFACTURER", REFERENCE, maker), ("ID", REFERENCE, build)])
+    let _ = sample.class_with_statics(r"android.os.Build$VERSION", OBJECT, [], [("SDK_INT", INT, sdk)])
+    let _ = sample.class("p.Item", OBJECT, [])
+    let _ = sample.class("p.Pair", OBJECT, [("a", REFERENCE), ("b", REFERENCE)])
+    sample
+}
+
+fn item(mut sample: heap.SampleHeap) -> u64 {
+    sample.instance("p.Item", [])
+}
+
+/// Writes a class whose static field `it` holds the object.
+fn hold(mut sample: heap.SampleHeap, object: u64) {
+    let _ = sample.class_with_statics("p.Holder", OBJECT, [], [("it", REFERENCE, object)])
+}
+
+/// Lets classes use this name for a field, although the dump does not hold it.
+fn lose_name(mut sample: heap.SampleHeap, name: str) {
+    sample.texts.push(name.clone())
+}
+
+/// Lets classes extend this one, although the dump does not hold it.
+fn lose_class(mut sample: heap.SampleHeap, name: str) {
+    sample.classes.push(heap.SampleClass { id: 0x7777, name: name.clone(), parent: "", fields: [] })
+}
+
+/// An instance with these bytes for all values together.
+fn raw_instance(mut sample: heap.SampleHeap, class: str, values: [u8]) -> u64 {
+    let id = sample.next_id()
+    sample.dump.open_segment(0x1c)
+    sample.dump.instance(id, sample.class_id(class), values)
+    sample.dump.close_segment()
+    id
+}
+
+fn root(mut sample: heap.SampleHeap, tag: u8, id: u64, extra: u64) {
+    sample.dump.open_segment(0x1c)
+    sample.dump.root(tag, id, extra)
+    sample.dump.close_segment()
+}
+
+/// A root that belongs to the thread with this number.
+fn root_of_thread(mut sample: heap.SampleHeap, tag: u8, id: u64, thread: u32) {
+    sample.dump.open_segment(0x1c)
+    sample.dump.bytes.push_byte(tag)
+    sample.dump.id(id)
+    sample.dump.bytes.push_u32_be(thread)
+    sample.dump.bytes.push_u32_be(0)
+    sample.dump.close_segment()
+}
+
+/// Opens the dump and finds the paths to the objects with these ids.
+fn saved_paths(leaking: [u64]) -> (heap.Heap, LeakPaths) needs { std.sys.Fs } fails { heap.HeapError } {
+    let dump = heap.Heap.open("a.hprof")?
+    errdefer heap.Heap.close(move dump)
+    let objects = [dump.index.objects.find(id) ?? hprof.NONE for id in leaking]
+    let build = AndroidBuild.read(mut dump)?
+    let paths = find_leak_paths(mut dump, objects, build)?
+    (move dump, move paths)
+}
+
+/// One text for each path, such as `StickyClass -> static p.Holder.it -> p.Pair.a`. A `?` marks a
+/// known library leak.
+fn path_texts(sample: heap.SampleHeap, leaking: [u64]) -> Vec<str> fails { std.sys.IoError, heap.HeapError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let (dump, paths) = saved_paths(leaking)?
+        defer heap.Heap.close(move dump)
+        let texts: Vec<str> = []
+        for end in paths.ends {
+            let text = ""
+            for step in paths.steps_of(end) {
+                text.push(link_text(mut dump, paths.steps[step.to_u64()].link)?)
+            }
+            texts.push(text)
+        }
+        texts
+    }
+}
+
+fn link_text(mut dump: heap.Heap, link: PathLink) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    match link {
+        .Root { root, library_leak } => "${root.kind.name()}${if library_leak.is_some() { "?" } else { "" }}"
+        .Reference(reference) => {
+            let class = dump.class_name(reference.class)?
+            let name = reference.read_name(mut dump)?
+            let mark = if reference.library_leak.is_some() { "?" } else { "" }
+            match reference.kind {
+                .InstanceField => " -> $class.$name$mark"
+                .StaticField => " -> static $class.$name$mark"
+                .Local => " -> $class<local>$mark"
+                .ArrayEntry => " -> $class[$name]$mark"
+            }
+        }
+    }
+}
+
+/// The only path to the object, from the static field of the holder on.
+fn path_from_holder(sample: heap.SampleHeap, leaking: u64) -> str fails { std.sys.IoError, heap.HeapError } {
+    let texts = path_texts(sample, [leaking])?
+    if texts.is_empty() { "unreachable" } else { texts[0].replace("StickyClass -> static p.Holder.it", "it") }
+}
+
+/// Why the search fails, or an empty text when it does not.
+fn failure(sample: heap.SampleHeap) -> str fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        try {
+            let (dump, _) = saved_paths([])?
+            heap.Heap.close(move dump)
+            ""
+        } catch {
+            why => "$why"
+        }
+    }
+}

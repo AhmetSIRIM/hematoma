@@ -1,0 +1,7 @@
+namespace paths
+
+test "texts are ordered like in Java" {
+    // The last two change places in UTF-8.
+    let texts = ["b", "", "ab", "a", "B", "b", "\u{ffee}", "\u{1f600}"]
+    assert java_ranks(texts) == [4u32, 0, 3, 2, 1, 4, 6, 5]
+}

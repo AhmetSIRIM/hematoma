@@ -1,0 +1,31 @@
+namespace paths
+
+/// A set of objects that takes one bit for each object of the heap dump.
+@derive(Default)
+pub struct ObjectSet {
+    words: Vec<u64>
+}
+
+pub fn ObjectSet.new(object_count: u64) -> ObjectSet {
+    ObjectSet { words: Vec.filled(object_count / 64 + 1, 0u64) }
+}
+
+@inline
+pub fn ObjectSet.contains(set: ObjectSet, object: u32) -> bool {
+    (set.words[(object >> 6).to_u64()] >> (object & 63).to_u64()) & 1 != 0
+}
+
+/// Whether the object was not in the set before.
+@inline
+pub fn ObjectSet.insert(mut set: ObjectSet, object: u32) -> bool {
+    let bit = 1u64 << (object & 63).to_u64()
+    let word = set.words[(object >> 6).to_u64()]
+    set.words[(object >> 6).to_u64()] = word | bit
+    word & bit == 0
+}
+
+@inline
+pub fn ObjectSet.remove(mut set: ObjectSet, object: u32) {
+    let word = set.words[(object >> 6).to_u64()]
+    set.words[(object >> 6).to_u64()] = word & ~(1u64 << (object & 63).to_u64())
+}

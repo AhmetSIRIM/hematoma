@@ -1,0 +1,79 @@
+namespace paths
+
+test "no layout is kept for instances that are too short for it" {
+    let sample = phone_sample(4)
+    let fields: Vec<(str, u8)> = [("a", REFERENCE) for _ in 0..500]
+    let _ = sample.class("p.Wide", OBJECT, fields)
+    for i in 0..100 {
+        let _ = sample.class("p.Child$i", "p.Wide", [("b", REFERENCE)])
+        let _ = raw_instance(mut sample, "p.Child$i", b"12345678")
+    }
+    let _ = sample.instance("p.Child7", [])
+    let _ = sample.instance("p.Child7", [])
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let build = AndroidBuild.read(mut dump)?
+        let reader = ReferenceReader.new(mut dump, reference_matchers(), build, heap.parents_first(dump.index.classes))?
+        assert reader.layouts.fields.len() == 501
+    }
+}
+
+test "fields come in the order of their names, whichever class declares them" {
+    let sample = phone_sample(8)
+    let _ = sample.class("p.Base", OBJECT, [("d", REFERENCE), ("n", INT), ("b", REFERENCE)])
+    let _ = sample.class("p.Plain", "p.Base", [("m", LONG)])
+    let _ = sample.class("p.Derived", "p.Plain", [("c", REFERENCE), ("flag", BOOLEAN), ("a", REFERENCE)])
+    let leak = item(mut sample)
+    let ways = [sample.instance("p.Derived", [(name.clone(), leak), ("d", leak)]) for name in ["a", "b", "c", "d"]]
+    let expected = ["p.Derived.a", "p.Base.b", "p.Derived.c", "p.Base.d"]
+    for i in 0..ways.len() {
+        let held = sample.clone()
+        hold(mut held, ways[i])
+        assert path_from_holder(held, leak)? == "it -> ${expected[i]}"
+    }
+}
+
+test "an instance needs room for its last reference, also when that is ignored" {
+    for (len, is_short) in [(0u64, true), (3, true), (4, false)] {
+        let sample = phone_sample(4)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE), ("n", LONG)])
+        let _ = sample.class("java.lang.ref.WeakReference", "java.lang.ref.Reference", [])
+        hold(mut sample, raw_instance(mut sample, "java.lang.ref.WeakReference", b"\0\0\0\0"[..len]))
+        assert failure(sample)?.contains("shorter than its fields") == is_short
+    }
+}
+
+test "the name of a field counts only when it leads somewhere" {
+    for is_null in [true, false] {
+        let sample = phone_sample(4)
+        lose_name(mut sample, "lost")
+        let _ = sample.class("p.Odd", OBJECT, [("lost", if is_null { REFERENCE } else { INT }), ("a", REFERENCE), ("lost", REFERENCE)])
+        let leak = item(mut sample)
+        let odd = sample.instance("p.Odd", [("a", leak)])
+        hold(mut sample, odd)
+        assert path_from_holder(sample, leak)? == "it -> p.Odd.a"
+        hold(mut sample, sample.instance("p.Odd", [("a", leak), ("lost", leak)]))
+        assert failure(sample)?.contains("has no name")
+    }
+}
+
+test "a field is found among many others with its name" {
+    let sample = phone_sample(4)
+    let fields: Vec<(str, u8)> = [("next", REFERENCE) for _ in 0..300]
+    let _ = sample.class("p.Base", OBJECT, fields)
+    let _ = sample.class("p.Derived", "p.Base", [("next", REFERENCE), ("b", REFERENCE), ("n", INT), ("a", REFERENCE)])
+    let _ = sample.instance("p.Derived", [])
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let build = AndroidBuild.read(mut dump)?
+        let reader = ReferenceReader.new(mut dump, reference_matchers(), build, heap.parents_first(dump.index.classes))?
+        let class = dump.class_named(dump.name("p.Derived")?) ?? hprof.NONE
+        let places = [reader.layouts.place_in(class, place) for place in dump.places(class)?]
+        assert places[..5] == [.Some(2), .Some(1), .None, .Some(0), .Some(3)]
+        assert places[303] == .Some(302)
+    }
+}

@@ -1,0 +1,178 @@
+namespace paths
+
+/// Bytes of an instance in the sample dumps, whatever its fields are.
+const INSTANCE: i32 = 8
+
+fn sizes_of(sample: heap.SampleHeap, ids: [u64]) -> Vec<(i32, i32)> fails { std.sys.IoError, heap.HeapError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let (dump, paths) = saved_paths(ids)?
+        defer heap.Heap.close(move dump)
+        let objects = [dump.index.objects.find(id) ?? 0 for id in ids]
+        [(size.bytes, size.count) for size in paths.retained_sizes(mut dump, objects)?]
+    }
+}
+
+test "an object retains what only it leads to" {
+    let sample = phone_sample(4)
+    let shared = item(mut sample)
+    let own = item(mut sample)
+    let left = sample.instance("p.Pair", [("a", own), ("b", shared)])
+    let right = sample.instance("p.Pair", [("a", shared)])
+    let top = sample.instance("p.Pair", [("a", left), ("b", right)])
+    hold(mut sample, top)
+    assert sizes_of(sample, [top, left, right, shared, left])? == [
+        (5 * INSTANCE, 5), (2 * INSTANCE, 2), (INSTANCE, 1), (INSTANCE, 1), (2 * INSTANCE, 2)
+    ]
+}
+
+test "an object stays with its dominator when another way to it is found late" {
+    let sample = phone_sample(4)
+    let end = item(mut sample)
+    let left = sample.instance("p.Pair", [("a", end)])
+    let right = sample.instance("p.Pair", [("a", end)])
+    let near = sample.instance("p.Pair", [("a", left), ("b", right)])
+    // This leads around `near` to `left` and so to `end`, but `end` was visited by then.
+    let detour = chain_to(mut sample, left, 4)
+    hold(mut sample, sample.instance("p.Pair", [("a", near), ("b", detour)]))
+    assert sizes_of(sample, [near, left, right])? == [(3 * INSTANCE, 3), (INSTANCE, 1), (INSTANCE, 1)]
+}
+
+test "strings count with their characters and arrays with their elements" {
+    for id_size in [4u64, 8] {
+        let sample = phone_sample(id_size)
+        let _ = sample.class("java.lang.Integer", OBJECT, [("value", INT)])
+        let _ = sample.class("java.lang.Integer[]", OBJECT, [])
+        let text = sample.string("hello")
+        let number = sample.instance("java.lang.Integer", [])
+        let numbers = sample.object_array("java.lang.Integer[]", [0, number, number])
+        let plain = sample.object_array(ARRAY, [0, 0])
+        let bytes = sample.primitive_array(LONG, 1, b"12345678")
+        hold(mut sample, sample.object_array(ARRAY, [text, numbers, plain, bytes]))
+        let ids = id_size.to_i32()
+        assert sizes_of(sample, [text, numbers, plain, bytes])? == [
+            (INSTANCE + 10, 1), (3 * ids + 2 * INSTANCE, 1), (2 * ids, 1), (8, 1)
+        ]
+    }
+}
+
+test "a class is as large as its record" {
+    let sample = phone_sample(4)
+    let leak = item(mut sample)
+    hold(mut sample, leak)
+    let holder = sample.class_id("p.Holder")
+    // Seven ids, two numbers, a constant pool with one int, one static field, and no fields.
+    assert sizes_of(sample, [holder])? == [(28 + 8 + 9 + 2 + 9 + 2 + INSTANCE, 2)]
+}
+
+/// A cleaner that frees `size` bytes when `referent` is gone.
+fn native_memory(mut sample: heap.SampleHeap, cleaner: str, referent: u64, size: u64) {
+    let registry = sample.instance("libcore.util.NativeAllocationRegistry", [("size", size)])
+    let thunk = sample.instance(r"libcore.util.NativeAllocationRegistry$CleanerThunk", [(r"this$0", registry)])
+    let _ = sample.instance(cleaner, [("referent", referent), ("thunk", thunk)])
+}
+
+test "native memory counts for the object that owns it" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("sun.misc.Cleaner", "java.lang.ref.Reference", [("thunk", REFERENCE)])
+    let _ = sample.class(r"libcore.util.NativeAllocationRegistry$CleanerThunk", OBJECT, [(r"this$0", REFERENCE)])
+    let _ = sample.class("libcore.util.NativeAllocationRegistry", OBJECT, [("size", LONG)])
+    let bitmap = item(mut sample)
+    let huge = item(mut sample)
+    native_memory(mut sample, "sun.misc.Cleaner", bitmap, 100)
+    native_memory(mut sample, "sun.misc.Cleaner", bitmap, 1000)
+    native_memory(mut sample, "sun.misc.Cleaner", huge, 0xffff_ffff)
+    native_memory(mut sample, "sun.misc.Cleaner", 0x77770, 5)
+    let top = sample.instance("p.Pair", [("a", bitmap), ("b", huge)])
+    hold(mut sample, top)
+    assert sizes_of(sample, [top, bitmap, huge])? == [(3 * INSTANCE + 1099, 3), (INSTANCE + 1100, 1), (INSTANCE - 1, 1)]
+}
+
+test "strings and arrays of wrapped values count with all that is inside" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.Integer[]", OBJECT, [])
+    let text = sample.string("hello")
+    let of_text = sample.instance("java.lang.String", [("value", text)])
+    // All count like the first one.
+    let texts = sample.object_array("java.lang.Integer[]", [0, text, sample.string("a longer one")])
+    let of_texts = sample.instance("java.lang.String", [("value", texts)])
+    let nested = sample.object_array("java.lang.Integer[]", [texts, texts, texts])
+    let wide = sample.object_array("java.lang.Integer[]", [sample.class_id("p.Item"), 0])
+    let ids: Vec<u64> = [text, of_text, texts, of_texts, nested, wide]
+    hold(mut sample, sample.object_array(ARRAY, ids))
+    let class_bytes = 28 + 8 + 9 + 2 + 2
+    let text_bytes = INSTANCE + 10
+    let texts_bytes = 12 + 2 * text_bytes
+    assert sizes_of(sample, ids)? == [
+        (text_bytes, 1), (INSTANCE + text_bytes, 1), (texts_bytes, 1)
+        (INSTANCE + texts_bytes, 1), (12 + 3 * texts_bytes, 1), (8 + class_bytes, 1)
+    ]
+}
+
+test "a size that takes long to work out is worked out once" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.Integer[]", OBJECT, [])
+    let nulls = sample.object_array("java.lang.Integer[]", [0, 0, 0])
+    let text = sample.string("hello")
+    let ids: Vec<u64> = [nulls, sample.object_array("java.lang.Integer[]", [nulls]), text, sample.class_id("p.Item")]
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let sizes = ObjectSizes.new(mut dump)?
+        for id in ids {
+            let object = dump.index.objects.find(id) ?? hprof.NONE
+            let bytes = sizes.whole(mut dump, object)?
+            assert sizes.known.get_cloned(object) == .Some(bytes)
+        }
+    }
+}
+
+test "a string that is its own characters has no size" {
+    let sample = phone_sample(4)
+    let id = sample.next_id()
+    let other = sample.instance("java.lang.String", [("value", id)])
+    sample.instance_with_id(id, "java.lang.String", [("value", other)])
+    hold(mut sample, id)
+    let why = try { "${sizes_of(sample, [id])?.len()} sizes" } catch {
+        heap.HeapError.TooTangled => "no end"
+        _ => ?
+    }
+    assert why == "no end"
+}
+
+test "native memory needs a cleaner that refers to the object" {
+    for (cleaner, referent_type) in [("sun.misc.Cleaner", INT), ("p.Other", REFERENCE)] {
+        let sample = phone_sample(4)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", referent_type)])
+        let _ = sample.class(cleaner, "java.lang.ref.Reference", [("thunk", REFERENCE)])
+        let _ = sample.class(r"libcore.util.NativeAllocationRegistry$CleanerThunk", OBJECT, [(r"this$0", REFERENCE)])
+        let _ = sample.class("libcore.util.NativeAllocationRegistry", OBJECT, [("size", LONG)])
+        let bitmap = item(mut sample)
+        native_memory(mut sample, cleaner, bitmap, 100)
+        // Its class is missing, just like the class of cleaners.
+        lose_class(mut sample, "p.Gone")
+        let _ = raw_instance(mut sample, "p.Gone", [])
+        hold(mut sample, bitmap)
+        assert sizes_of(sample, [bitmap])? == [(INSTANCE, 1)]
+    }
+}
+
+test "native memory needs the classes that Android uses for it" {
+    for (thunk_class, registry_class, size) in [(CLEANER_THUNK, ALLOCATION_REGISTRY, 100i32), ("p.Other", ALLOCATION_REGISTRY, 0), (CLEANER_THUNK, "p.Other", 0)] {
+        let sample = phone_sample(4)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+        let _ = sample.class(CLEANER, "java.lang.ref.Reference", [("thunk", REFERENCE)])
+        let _ = sample.class(CLEANER_THUNK, OBJECT, [(r"this$0", REFERENCE)])
+        let _ = sample.class(ALLOCATION_REGISTRY, OBJECT, [("size", LONG)])
+        // It has the same fields as each of them.
+        let _ = sample.class("p.Other", OBJECT, [("size", LONG), (r"this$0", REFERENCE)])
+        let bitmap = item(mut sample)
+        let registry = sample.instance(registry_class, [("size", 100)])
+        let thunk = sample.instance(thunk_class, [(r"this$0", registry)])
+        let _ = sample.instance(CLEANER, [("referent", bitmap), ("thunk", thunk)])
+        hold(mut sample, bitmap)
+        assert sizes_of(sample, [bitmap])? == [(INSTANCE + size, 1)]
+    }
+}

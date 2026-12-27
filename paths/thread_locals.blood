@@ -1,0 +1,58 @@
+namespace paths
+
+/// Which objects are on the stacks of the threads.
+pub struct ThreadLocals {
+    /// The last root of each thread object, in ascending order of the ids.
+    threads: Vec<ThreadRoot>
+    /// The numbers of these threads in ascending order.
+    numbers: Vec<u32>
+    /// The number of a thread in the upper half and the place of a root in the lower, ascending.
+    frames: Vec<u64>
+}
+
+@derive(Copy)
+priv struct ThreadRoot {
+    id: u64
+    number: u32
+}
+
+pub fn ThreadLocals.new(roots: hprof.RootTable) -> ThreadLocals {
+    let all_threads: Vec<ThreadRoot> = []
+    let frames: Vec<u64> = []
+    for i in 0..roots.len() {
+        let root = roots.at(i)
+        match root.kind {
+            .ThreadObject => all_threads.push(ThreadRoot { id: root.id, number: root.thread })
+            .JavaFrame => frames.push((root.thread.to_u64() << 32) | i)
+            _ => {}
+        }
+    }
+    all_threads.sort_by { a, b => a.id.cmp(b.id) }
+    let threads = [
+        all_threads[i] for i in 0..all_threads.len()
+        if i + 1 == all_threads.len() || all_threads[i].id != all_threads[i + 1].id
+    ]
+    let numbers = [thread.number for thread in threads]
+    std.slice.sort_u32(mut numbers)
+    frames.sort_u64()
+    ThreadLocals { threads, numbers, frames }
+}
+
+/// The number of the thread that this object is, or `None` when it is not a running thread.
+pub fn ThreadLocals.number_of(locals: ThreadLocals, id: u64) -> Option<u32> {
+    let place = locals.threads.view_of().partition_point { thread => thread.id < id }
+    if locals.threads.get_view(place) is .Some(thread) && thread.id == id { .Some(thread.number) } else { .None }
+}
+
+/// Whether the thread with this number has an object in the list of roots.
+pub fn ThreadLocals.has_thread(locals: ThreadLocals, number: u32) -> bool {
+    (try locals.numbers.binary_search(number)).is_ok()
+}
+
+/// Where the frames of a thread are in `frames`.
+pub fn ThreadLocals.frames_of(locals: ThreadLocals, number: u32) -> (u64, u64) {
+    let wanted = number.to_u64()
+    let start = locals.frames.view_of().partition_point { frame => (frame >> 32) < wanted }
+    let end = locals.frames.view_of().partition_point { frame => (frame >> 32) <= wanted }
+    (start, end)
+}

@@ -1,0 +1,99 @@
+namespace paths
+
+/// Finds out what holds the object of each step. The search does not keep that, so the objects on the paths
+/// are read again.
+pub fn path_steps(mut heap: heap.Heap, mut reader: ReferenceReader, paths: PathTree, roots: [StartRoot]) -> Vec<PathStep> needs { std.sys.Fs } fails { heap.HeapError } {
+    let steps: Map<u32, u32> = Map.new()
+    // The step before each step in the upper half, and in the lower the step itself.
+    let order: Vec<u64> = []
+    for i in 0..paths.objects.len() {
+        steps.insert(paths.objects[i], i.to_u32())
+        if paths.before[i] != hprof.NONE {
+            order.push((paths.before[i].to_u64() << 32) | i)
+        }
+    }
+    order.sort_u64()
+
+    let start_of = Vec.filled(paths.objects.len(), Option<StartRoot>.None)
+    for root in roots {
+        let .Some(step) = steps.get_cloned(root.object) else { continue }
+        let i = step.to_u64()
+        if paths.before[i] == hprof.NONE && start_of[i].is_none() && !(paths.is_raised[i] && root.is_low_priority) {
+            start_of[i] = .Some(root)
+        }
+    }
+
+    let origins = Vec.filled(paths.objects.len(), Option<ReferenceOrigin>.None)
+    reader.is_repeated = true
+    let last = hprof.NONE
+    for key in order {
+        let before = (key >> 32).to_u32()
+        if before == last {
+            continue
+        }
+        last = before
+        reader.read<heap.HeapError>(mut heap, paths.objects[before.to_u64()]) { reference =>
+            if steps.get_cloned(reference.object) is .Some(step) {
+                let i = step.to_u64()
+                if paths.before[i] == before && origins[i].is_none() && !(paths.is_raised[i] && reference.is_low_priority) {
+                    origins[i] = .Some(reference.origin)
+                }
+            }
+        }?
+    }
+
+    let all: Vec<PathStep> = []
+    for i in 0..paths.objects.len() {
+        let object = paths.objects[i]
+        if start_of[i] is .Some(start) {
+            let root = heap.index.roots.at(start.root.to_u64())
+            all.push(PathStep { object, before: .None, link: .Root { root, library_leak: known_leak(start.matcher) } })
+        } else if origins[i] is .Some(origin) {
+            all.push(PathStep { object, before: .Some(paths.before[i]), link: .Reference(origin.on_path()) })
+        } else {
+            // Only a file that changes while it is read gives other references than before.
+            fail .NoObject(heap.id(object))
+        }
+    }
+    all
+}
+
+priv fn known_leak(matcher: u32) -> Option<u32> {
+    if matcher == hprof.NONE { .None } else { .Some(matcher) }
+}
+
+priv fn ReferenceOrigin.on_path(origin: ReferenceOrigin) -> PathReference {
+    match origin {
+        .InstanceField { declaring, matcher, .. } => PathReference { kind: .InstanceField, class: declaring, library_leak: known_leak(matcher), origin }
+        .StaticField { declaring, matcher, .. } => PathReference { kind: .StaticField, class: declaring, library_leak: known_leak(matcher), origin }
+        .Local { class, matcher } => PathReference { kind: .Local, class, library_leak: known_leak(matcher), origin }
+        .Entry { class, .. } => PathReference { kind: .ArrayEntry, class, library_leak: .None, origin }
+    }
+}
+
+/// The name of the field, or what stands between the brackets of an entry: its number, or the key
+/// in quotes. Empty for a local variable.
+pub fn PathReference.read_name(reference: PathReference, mut heap: heap.Heap) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    match reference.origin {
+        .InstanceField { name, .. } | .StaticField { name, .. } => text_of(mut heap, name)?
+        .Local { .. } => ""
+        .Entry { name, .. } => name.read(mut heap)?
+    }
+}
+
+priv fn EntryName.read(name: EntryName, mut heap: heap.Heap) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    match name {
+        .Index(i) => "$i"
+        .Key => "key()"
+        .Element => "element()"
+        .ValueOf(id) => {
+            let .Some(key) = heap.target(heap.Value { bits: id, value_type: .Reference })? else { return "null" }
+            if heap.index.objects.kind(key) is .Instance {
+                if heap.text_of(key)? is .Some(text) {
+                    return "\"${heap.read_text(text)?}\""
+                }
+            }
+            heap.object_text(key)?
+        }
+    }
+}

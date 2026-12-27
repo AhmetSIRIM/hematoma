@@ -1,0 +1,106 @@
+namespace paths
+
+fn next_random(mut state: u64, below: u64) -> u64 {
+    state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    (state >> 33) % below
+}
+
+/// The answer that a walk up the tree gives. A parent has a smaller number than its node.
+fn walked_ancestor(parents: [u32], a: u32, b: u32) -> u32 {
+    let left = a
+    let right = b
+    while left != right {
+        if left > right {
+            left = parents[left.to_u64()]
+        } else {
+            right = parents[right.to_u64()]
+        }
+    }
+    left
+}
+
+test "common ancestors are the same as in a walk, also while nodes move up" {
+    let state: u64 = 7
+    for shape in 0..60 {
+        // Some trees are almost one chain and others are flat.
+        let reach = 1 + (shape % 10) * (shape % 10)
+        let parents: Vec<u32> = [hprof.NONE, 0]
+        let ancestors = CommonAncestors.new(parents)
+        for _ in 0..400 {
+            let count = parents.len()
+            if next_random(mut state, 3) > 0 {
+                let parent = (count - 1 - std.num.min(next_random(mut state, reach), count - 1)).to_u32()
+                parents.push(parent)
+                ancestors.add(parent)
+            }
+            let a = next_random(mut state, count).to_u32()
+            let b = next_random(mut state, count).to_u32()
+            let nearest = walked_ancestor(parents, a, b)
+            assert ancestors.of(a, b) == nearest
+            if a != 0 && nearest != a {
+                parents[a.to_u64()] = nearest
+                ancestors.move_to(a, nearest)
+            }
+        }
+    }
+}
+
+test "dominators are the same in a deep tree" {
+    let state: u64 = 11
+    let walked = DominatorTree.new(2000)
+    let deep = DominatorTree.new(2000)
+    deep.prepare_ancestors()
+    for object in 0..2000u32 {
+        let from = object - std.num.min(next_random(mut state, 3).to_u32(), object)
+        walked.add(object, from)
+        deep.add(object, from)
+        for _ in 0..3 {
+            let number = 1 + next_random(mut state, object.to_u64() + 1).to_u32()
+            let other = next_random(mut state, object.to_u64() + 2).to_u32()
+            walked.join(number, other)
+            deep.join(number, other)
+        }
+    }
+    assert !walked.is_deep
+    assert walked.dominators == deep.dominators
+}
+
+/// Adds another way to an object to both, and tells whether they agree on its dominator.
+fn join_both(mut tree: DominatorTree, mut parents: Vec<u32>, number: u32, from: u32) -> bool {
+    tree.join(number, from)
+    parents[number.to_u64()] = walked_ancestor(parents, parents[number.to_u64()], from)
+    tree.dominators[number.to_u64()] == parents[number.to_u64()]
+}
+
+test "a tree with long arms changes to the other search and keeps its answers" {
+    // Four arms start at object 3, and objects of the arms take turns.
+    let arms: u32 = 4
+    let first: u32 = 4
+    let in_arms: u32 = 8000
+    let tree = DominatorTree.new(12_000)
+    let parents: Vec<u32> = [hprof.NONE]
+    let state: u64 = 5
+    for object in 0..12_000u32 {
+        let number = object + 1
+        let from = if number < first {
+            object
+        } else if number < first + arms {
+            first - 1
+        } else if number < first + in_arms {
+            number - arms
+        } else {
+            first + next_random(mut state, in_arms.to_u64()).to_u32()
+        }
+        tree.add(object, from)
+        parents.push(from)
+        if number >= first + in_arms {
+            assert join_both(mut tree, mut parents, number, first + next_random(mut state, in_arms.to_u64()).to_u32())
+        }
+        if number > first + in_arms && number % 100 == 0 {
+            // The rest of an arm moves to another place, and stays long.
+            let moved = first + next_random(mut state, 1000).to_u32()
+            assert join_both(mut tree, mut parents, moved, first + next_random(mut state, 1000).to_u32())
+        }
+    }
+    assert tree.is_deep
+}

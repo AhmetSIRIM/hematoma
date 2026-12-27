@@ -1,0 +1,256 @@
+namespace paths
+
+/// How to read the instances of a class that Shark does not follow field by field: a collection
+/// leads to its elements, and not to the nodes and arrays that it is made of.
+@derive(Copy)
+pub enum VirtualReader {
+    /// The thread of an app, which keeps new activities in a list.
+    NewActivities { list: heap.FieldKey }
+    /// An entry of that list.
+    ActivityRecord { next: heap.FieldKey, activity: heap.FieldKey, destroyed: heap.FieldKey }
+    MessageQueue { first: heap.FieldKey, next: heap.FieldKey }
+    /// An animator that holds its target with a weak reference.
+    Animator { target: heap.FieldKey, referent: heap.FieldKey, weak_reference: u32 }
+    /// A map whose entries are in one chain.
+    LinkedMap { first: heap.FieldKey, next: heap.FieldKey, key: heap.FieldKey, value: heap.FieldKey }
+    ArraySet { array: heap.FieldKey }
+    LinkedList { first: heap.FieldKey, next: heap.FieldKey, item: heap.FieldKey }
+    ArrayList { array: heap.FieldKey, size: heap.FieldKey }
+    CopyOnWriteList { array: heap.FieldKey }
+    HashMap { table: heap.FieldKey, next: heap.FieldKey, key: heap.FieldKey, value: heap.FieldKey }
+    HashSet { map: heap.FieldKey, table: heap.FieldKey, next: heap.FieldKey, key: heap.FieldKey, needs_map: bool }
+    WeakHashMap { table: heap.FieldKey, next: heap.FieldKey, value: heap.FieldKey, referent: heap.FieldKey, null_key: NullKey }
+}
+
+/// How an entry of a weak map says that its key is null, and not gone.
+@derive(Copy)
+priv enum NullKey {
+    /// Its key is this object.
+    IsObject { id: u64 }
+    /// This field is true.
+    IsMarked { field: heap.FieldKey }
+}
+
+/// Whether Shark follows the fields of the instance too, after what the reader found.
+pub fn VirtualReader.keeps_fields(reader: VirtualReader) -> bool {
+    match reader {
+        .NewActivities(_) | .ActivityRecord { .. } | .MessageQueue { .. } | .Animator { .. } => true
+        .LinkedMap { .. } | .ArraySet(_) | .LinkedList { .. } | .ArrayList { .. } | .CopyOnWriteList(_) => false
+        .HashMap { .. } | .HashSet { .. } | .WeakHashMap { .. } => false
+    }
+}
+
+/// The virtual readers that this heap dump needs. They differ between versions of Android.
+pub struct VirtualReaders {
+    readers: Vec<VirtualReader>
+    /// For each class, the place of its reader, or `NO_READER`.
+    by_class: Vec<u8>
+}
+
+priv const NO_READER: u8 = 255
+
+@inline
+pub fn VirtualReaders.of(readers: VirtualReaders, class: u32) -> Option<VirtualReader> {
+    let place = readers.by_class[class.to_u64()]
+    if place == NO_READER { .None } else { .Some(readers.readers[place.to_u64()]) }
+}
+
+/// Only instances of the very class are read, not those of a class that extends it. The first
+/// reader for a class wins.
+pub fn VirtualReaders.add(mut readers: VirtualReaders, class: Option<u32>, reader: VirtualReader) {
+    if class is .Some(found) && readers.by_class[found.to_u64()] == NO_READER {
+        readers.by_class[found.to_u64()] = readers.readers.len().to_u8()
+        readers.readers.push(reader)
+    }
+}
+
+priv const ACTIVITY_THREAD: str = "android.app.ActivityThread"
+priv const NEW_ACTIVITIES: str = "mNewActivities"
+priv const ACTIVITY_RECORD: str = r"android.app.ActivityThread$ActivityClientRecord"
+priv const SAFE_ITERABLE_MAP: str = "androidx.arch.core.internal.SafeIterableMap"
+priv const SAFE_ITERABLE_ENTRY: str = r"androidx.arch.core.internal.SafeIterableMap$Entry"
+priv const LINKED_LIST: str = "java.util.LinkedList"
+priv const ARRAY_LIST: str = "java.util.ArrayList"
+priv const COPY_ON_WRITE_LIST: str = "java.util.concurrent.CopyOnWriteArrayList"
+priv const HASH_MAP: str = "java.util.HashMap"
+priv const HASH_SET: str = "java.util.HashSet"
+priv const CONCURRENT_HASH_MAP: str = "java.util.concurrent.ConcurrentHashMap"
+priv const WEAK_HASH_MAP: str = "java.util.WeakHashMap"
+
+pub fn VirtualReaders.new(mut heap: heap.Heap) -> VirtualReaders needs { std.sys.Fs } fails { heap.HeapError } {
+    let readers = VirtualReaders { readers: [], by_class: Vec.filled(heap.index.classes.len(), NO_READER) }
+    readers.add_android(mut heap)?
+    readers.add_open_jdk(mut heap)?
+    readers.add_harmony(mut heap)?
+    readers
+}
+
+priv fn VirtualReaders.add_android(mut readers: VirtualReaders, mut heap: heap.Heap) needs { std.sys.Fs } fails { heap.HeapError } {
+    readers.add_new_activities(mut heap)?
+    readers.add(declaring_class(mut heap, "android.os.MessageQueue", [])?, .MessageQueue {
+        first: heap.key("android.os.MessageQueue", "mMessages")?
+        next: heap.key("android.os.Message", "next")?
+    })
+    if declaring_class(mut heap, "java.lang.ref.WeakReference", [])? is .Some(weak_reference) {
+        readers.add(declaring_class(mut heap, "android.animation.ObjectAnimator", [])?, .Animator {
+            target: heap.key("android.animation.ObjectAnimator", "mTarget")?
+            referent: heap.key("java.lang.ref.Reference", "referent")?
+            weak_reference
+        })
+    }
+    let safe_map = declaring_class(mut heap, SAFE_ITERABLE_MAP, [])?
+    if safe_map.is_some() {
+        let reader: VirtualReader = .LinkedMap {
+            first: heap.key(SAFE_ITERABLE_MAP, "mStart")?
+            next: heap.key(SAFE_ITERABLE_ENTRY, "mNext")?
+            key: heap.key(SAFE_ITERABLE_ENTRY, "mKey")?
+            value: heap.key(SAFE_ITERABLE_ENTRY, "mValue")?
+        }
+        readers.add(safe_map, reader)
+        readers.add(declaring_class(mut heap, "androidx.arch.core.internal.FastSafeIterableMap", [])?, reader)
+    }
+    readers.add(declaring_class(mut heap, "android.util.ArraySet", [])?, .ArraySet(heap.key("android.util.ArraySet", "mArray")?))
+}
+
+priv fn VirtualReaders.add_new_activities(mut readers: VirtualReaders, mut dump: heap.Heap) needs { std.sys.Fs } fails { heap.HeapError } {
+    let activity_thread = declaring_class(mut dump, ACTIVITY_THREAD, [NEW_ACTIVITIES])?
+    if activity_thread.is_none() {
+        return
+    }
+    let .Some(record) = declaring_class(mut dump, ACTIVITY_RECORD, [])? else { return }
+    // Here Shark reads the names of all fields, whether it finds what it looks for or not.
+    if dump.index.classes.fields(record).any({ field => field.name == hprof.NONE }) {
+        fail heap.HeapError.NoName(dump.index.classes.id(record))
+    }
+    if declaring_class(mut dump, ACTIVITY_RECORD, ["nextIdle", "activity"])?.is_none() {
+        return
+    }
+    readers.add(activity_thread, .NewActivities(dump.key(ACTIVITY_THREAD, NEW_ACTIVITIES)?))
+    readers.add(.Some(record), .ActivityRecord {
+        next: dump.key(ACTIVITY_RECORD, "nextIdle")?
+        activity: dump.key(ACTIVITY_RECORD, "activity")?
+        destroyed: dump.key("android.app.Activity", "mDestroyed")?
+    })
+}
+
+/// The collections of OpenJDK, which Android has used since version 7.
+priv fn VirtualReaders.add_open_jdk(mut readers: VirtualReaders, mut heap: heap.Heap) needs { std.sys.Fs } fails { heap.HeapError } {
+    readers.add(declaring_class(mut heap, LINKED_LIST, ["first"])?, .LinkedList {
+        first: heap.key(LINKED_LIST, "first")?
+        next: heap.key(r"java.util.LinkedList$Node", "next")?
+        item: heap.key(r"java.util.LinkedList$Node", "item")?
+    })
+    readers.add(declaring_class(mut heap, ARRAY_LIST, ["elementData"])?, .ArrayList {
+        array: heap.key(ARRAY_LIST, "elementData")?
+        size: heap.key(ARRAY_LIST, "size")?
+    })
+    readers.add(declaring_class(mut heap, COPY_ON_WRITE_LIST, ["array"])?, .CopyOnWriteList(heap.key(COPY_ON_WRITE_LIST, "array")?))
+
+    // The name of the entries has changed twice.
+    let node = r"java.util.HashMap$Node"
+    if declaring_class(mut heap, r"java.util.HashMap$Entry", [])?.is_some() {
+        node = r"java.util.HashMap$Entry"
+    } else if declaring_class(mut heap, r"java.util.HashMap$HashMapEntry", [])?.is_some() {
+        node = r"java.util.HashMap$HashMapEntry"
+    }
+    let hash_map = declaring_class(mut heap, HASH_MAP, ["loadFactor"])?
+    readers.add_hash_map(mut heap, hash_map, node)?
+    readers.add(declaring_class(mut heap, CONCURRENT_HASH_MAP, ["table"])?, .HashMap {
+        table: heap.key(CONCURRENT_HASH_MAP, "table")?
+        next: heap.key(r"java.util.concurrent.ConcurrentHashMap$Node", "next")?
+        key: heap.key(r"java.util.concurrent.ConcurrentHashMap$Node", "key")?
+        value: heap.key(r"java.util.concurrent.ConcurrentHashMap$Node", "val")?
+    })
+    let weak_map = declaring_class(mut heap, WEAK_HASH_MAP, ["table"])?
+    if weak_map is .Some(class) {
+        let .Some(null_key) = heap.static_value(class, "NULL_KEY")? else { fail .NoField { id: heap.index.classes.id(class), field: "NULL_KEY" } }
+        if !(null_key.value_type is .Reference) {
+            fail .WrongField { id: heap.index.classes.id(class), field: "NULL_KEY", expected: "a reference" }
+        }
+        readers.add_weak_map(mut heap, weak_map, "table", .IsObject(null_key.bits))?
+    }
+    readers.add_hash_set(mut heap, "map", node, false)?
+}
+
+/// The collections of Apache Harmony, which Android used before.
+priv fn VirtualReaders.add_harmony(mut readers: VirtualReaders, mut heap: heap.Heap) needs { std.sys.Fs } fails { heap.HeapError } {
+    readers.add(declaring_class(mut heap, LINKED_LIST, ["voidLink"])?, .LinkedList {
+        first: heap.key(LINKED_LIST, "voidLink")?
+        next: heap.key(r"java.util.LinkedList$Link", "next")?
+        item: heap.key(r"java.util.LinkedList$Link", "data")?
+    })
+    readers.add(declaring_class(mut heap, ARRAY_LIST, ["array"])?, .ArrayList {
+        array: heap.key(ARRAY_LIST, "array")?
+        size: heap.key(ARRAY_LIST, "size")?
+    })
+    readers.add(declaring_class(mut heap, COPY_ON_WRITE_LIST, ["elements"])?, .CopyOnWriteList(heap.key(COPY_ON_WRITE_LIST, "elements")?))
+
+    // What is not from OpenJDK is taken as from Harmony, whatever fields it has.
+    let entry = r"java.util.HashMap$HashMapEntry"
+    if declaring_class(mut heap, HASH_MAP, ["loadFactor"])?.is_none() {
+        let hash_map = declaring_class(mut heap, HASH_MAP, [])?
+        readers.add_hash_map(mut heap, hash_map, entry)?
+    }
+    if declaring_class(mut heap, WEAK_HASH_MAP, ["table"])?.is_none() {
+        let is_null = heap.key(r"java.util.WeakHashMap$Entry", "isNull")?
+        let weak_map = declaring_class(mut heap, WEAK_HASH_MAP, [])?
+        readers.add_weak_map(mut heap, weak_map, "elementData", .IsMarked(is_null))?
+    }
+    readers.add_hash_set(mut heap, "backingMap", entry, true)?
+}
+
+priv fn VirtualReaders.add_hash_map(mut readers: VirtualReaders, mut heap: heap.Heap, class: Option<u32>, entry: str) needs { std.sys.Fs } fails { heap.HeapError } {
+    if class.is_none() {
+        return
+    }
+    let reader: VirtualReader = .HashMap {
+        table: heap.key(HASH_MAP, "table")?
+        next: heap.key(entry, "next")?
+        key: heap.key(entry, "key")?
+        value: heap.key(entry, "value")?
+    }
+    readers.add(class, reader)
+    readers.add(declaring_class(mut heap, "java.util.LinkedHashMap", [])?, reader)
+}
+
+/// A set keeps its elements as the keys of a map in the field `map`.
+priv fn VirtualReaders.add_hash_set(mut readers: VirtualReaders, mut heap: heap.Heap, map: str, entry: str, needs_map: bool) needs { std.sys.Fs } fails { heap.HeapError } {
+    let class = declaring_class(mut heap, HASH_SET, [map.clone()])?
+    if class.is_none() {
+        return
+    }
+    let reader: VirtualReader = .HashSet {
+        map: heap.key(HASH_SET, map)?
+        table: heap.key(HASH_MAP, "table")?
+        next: heap.key(entry, "next")?
+        key: heap.key(entry, "key")?
+        needs_map
+    }
+    readers.add(class, reader)
+    readers.add(declaring_class(mut heap, "java.util.LinkedHashSet", [])?, reader)
+}
+
+priv fn VirtualReaders.add_weak_map(mut readers: VirtualReaders, mut heap: heap.Heap, class: Option<u32>, table: str, null_key: NullKey) needs { std.sys.Fs } fails { heap.HeapError } {
+    readers.add(class, .WeakHashMap {
+        table: heap.key(WEAK_HASH_MAP, table)?
+        next: heap.key(r"java.util.WeakHashMap$Entry", "next")?
+        value: heap.key(r"java.util.WeakHashMap$Entry", "value")?
+        referent: heap.key("java.lang.ref.Reference", "referent")?
+        null_key
+    })
+}
+
+/// The class that Shark finds by this name, if it declares fields with all of these names. Shark
+/// reads the names of its fields up to the wanted one, so it fails at one without a name.
+priv fn declaring_class(mut dump: heap.Heap, class_name: str, field_names: [str]) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = dump.class_named(dump.name(class_name)?) else { return .None }
+    for field_name in field_names {
+        let wanted = text_number(mut dump, field_name)? ?? hprof.NONE
+        let fields = dump.index.classes.fields(class)
+        let .Some(i) = fields.find_index { field => field.name == hprof.NONE || field.name == wanted } else { return .None }
+        if fields[i].name == hprof.NONE {
+            fail heap.HeapError.NoName(dump.index.classes.id(class))
+        }
+    }
+    .Some(class)
+}

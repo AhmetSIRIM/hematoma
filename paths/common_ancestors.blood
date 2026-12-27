@@ -1,0 +1,109 @@
+namespace paths
+
+/// Finds the nearest common ancestor of two nodes in a tree whose nodes can move, without a walk
+/// up the tree. This is a link-cut tree, as described by Sleator and Tarjan: the way from the root
+/// to a node is kept in a binary tree that is balanced when it is used.
+///
+/// It takes more memory and is slower than a short walk, so it is only for deep trees.
+pub struct CommonAncestors {
+    /// The node above in the binary tree. From the top of a binary tree it leads to the node in
+    /// the whole tree that the way goes on from.
+    above: Vec<u32>
+    /// The nodes of the way that are nearer to the root.
+    nearer: Vec<u32>
+    farther: Vec<u32>
+}
+
+/// `parents` holds the parent of each node, and `NONE` for the root.
+pub fn CommonAncestors.new(parents: [u32]) -> CommonAncestors {
+    let ancestors = CommonAncestors { above: Vec.with_capacity(parents.len()), nearer: [], farther: [] }
+    for parent in parents {
+        ancestors.add(parent)
+    }
+    ancestors
+}
+
+/// Adds the next node.
+pub fn CommonAncestors.add(mut ancestors: CommonAncestors, parent: u32) {
+    ancestors.above.push(parent)
+    ancestors.nearer.push(hprof.NONE)
+    ancestors.farther.push(hprof.NONE)
+}
+
+/// The nearest node that both nodes are or are below of.
+pub fn CommonAncestors.of(mut ancestors: CommonAncestors, a: u32, b: u32) -> u32 {
+    let _ = ancestors.open_way(a)
+    ancestors.open_way(b)
+}
+
+/// Puts a node with all below it under another parent, which must not be one of these.
+pub fn CommonAncestors.move_to(mut ancestors: CommonAncestors, node: u32, parent: u32) {
+    let _ = ancestors.open_way(node)
+    let rest = ancestors.nearer[node.to_u64()]
+    if rest != hprof.NONE {
+        ancestors.above[rest.to_u64()] = hprof.NONE
+        ancestors.nearer[node.to_u64()] = hprof.NONE
+    }
+    ancestors.above[node.to_u64()] = parent
+}
+
+/// Makes one binary tree of the way from the root to the node, with the node at its top. Returns
+/// where this way leaves the one that was opened before.
+priv fn CommonAncestors.open_way(mut ancestors: CommonAncestors, node: u32) -> u32 {
+    let last = hprof.NONE
+    let next = node
+    while next != hprof.NONE {
+        ancestors.lift(next)
+        ancestors.farther[next.to_u64()] = last
+        last = next
+        next = ancestors.above[next.to_u64()]
+    }
+    ancestors.lift(node)
+    last
+}
+
+priv fn CommonAncestors.is_top(ancestors: CommonAncestors, node: u32) -> bool {
+    let above = ancestors.above[node.to_u64()]
+    above == hprof.NONE || (ancestors.nearer[above.to_u64()] != node && ancestors.farther[above.to_u64()] != node)
+}
+
+/// Moves the node to the top of its binary tree.
+priv fn CommonAncestors.lift(mut ancestors: CommonAncestors, node: u32) {
+    while !ancestors.is_top(node) {
+        let above = ancestors.above[node.to_u64()]
+        if !ancestors.is_top(above) {
+            let next = ancestors.above[above.to_u64()]
+            let is_straight = (ancestors.nearer[above.to_u64()] == node) == (ancestors.nearer[next.to_u64()] == above)
+            ancestors.swap_with_above(if is_straight { above } else { node })
+        }
+        ancestors.swap_with_above(node)
+    }
+}
+
+/// Puts the node in the place of the one above it, which goes below it. The order stays the same.
+priv fn CommonAncestors.swap_with_above(mut ancestors: CommonAncestors, node: u32) {
+    let above = ancestors.above[node.to_u64()]
+    let next = ancestors.above[above.to_u64()]
+    if !ancestors.is_top(above) {
+        if ancestors.nearer[next.to_u64()] == above {
+            ancestors.nearer[next.to_u64()] = node
+        } else {
+            ancestors.farther[next.to_u64()] = node
+        }
+    }
+    let between = hprof.NONE
+    if ancestors.nearer[above.to_u64()] == node {
+        between = ancestors.farther[node.to_u64()]
+        ancestors.nearer[above.to_u64()] = between
+        ancestors.farther[node.to_u64()] = above
+    } else {
+        between = ancestors.nearer[node.to_u64()]
+        ancestors.farther[above.to_u64()] = between
+        ancestors.nearer[node.to_u64()] = above
+    }
+    if between != hprof.NONE {
+        ancestors.above[between.to_u64()] = above
+    }
+    ancestors.above[above.to_u64()] = node
+    ancestors.above[node.to_u64()] = next
+}

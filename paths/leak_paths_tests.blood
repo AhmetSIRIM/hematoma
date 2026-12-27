@@ -1,0 +1,444 @@
+namespace paths
+
+const BYTES: u8 = 8
+
+const KNOWN: str = "android.os.Message"
+
+/// The object at the end of a chain of `len` pairs, seen from its start.
+fn chain_to(mut sample: heap.SampleHeap, object: u64, len: u64) -> u64 {
+    let start = object
+    for _ in 0..len {
+        start = sample.instance("p.Pair", [("a", start)])
+    }
+    start
+}
+
+test "fields are followed in the order of their names" {
+    let sample = phone_sample(4)
+    let _ = sample.class("p.Base", OBJECT, [("m", REFERENCE), ("z", REFERENCE)])
+    let _ = sample.class("p.Child", "p.Base", [("\u{ffee}", REFERENCE), ("\u{1f600}", REFERENCE), ("m", REFERENCE), ("b", REFERENCE)])
+    let one = item(mut sample)
+    hold(mut sample, sample.instance("p.Child", [("z", one), ("b", one)]))
+    assert path_from_holder(sample, one)? == "it -> p.Child.b"
+
+    // The units of UTF-16 decide, and the field of the child comes before that of its parent.
+    hold(mut sample, sample.instance("p.Child", [("\u{ffee}", one), ("\u{1f600}", one)]))
+    let same_name = item(mut sample)
+    let both = sample.instance("p.Child", [("m", same_name)])
+    let wide = sample.instance("p.Child", [("\u{ffee}", one), ("\u{1f600}", one)])
+    let _ = sample.class_with_statics("a.First", OBJECT, [], [("both", REFERENCE, both), ("wide", REFERENCE, wide)])
+    assert path_texts(sample, [same_name, one])? == [
+        "StickyClass -> static a.First.both -> p.Child.m"
+        "StickyClass -> static a.First.wide -> p.Child.\u{1f600}"
+    ]
+}
+
+test "ignored references hold nothing, also for classes that extend theirs" {
+    let sample = phone_sample(8)
+    let _ = sample.class("java.lang.ref.WeakReference", OBJECT, [("referent", REFERENCE), ("other", REFERENCE)])
+    let _ = sample.class("p.Weak", "java.lang.ref.WeakReference", [])
+    let _ = sample.class("p.Strong", OBJECT, [("referent", REFERENCE)])
+    let weak = item(mut sample)
+    let other = item(mut sample)
+    let strong = item(mut sample)
+    let first = sample.instance("p.Weak", [("referent", weak), ("other", other)])
+    let second = sample.instance("p.Strong", [("referent", strong)])
+    hold(mut sample, sample.instance("p.Pair", [("a", first), ("b", second)]))
+    assert path_from_holder(sample, weak)? == "unreachable"
+    assert path_from_holder(sample, other)? == "it -> p.Pair.a -> java.lang.ref.WeakReference.other"
+    assert path_from_holder(sample, strong)? == "it -> p.Pair.b -> p.Strong.referent"
+}
+
+test "any path is better than one through a known library leak" {
+    let sample = phone_sample(4)
+    let _ = sample.class(KNOWN, OBJECT, [("obj", REFERENCE)])
+    let _ = sample.class("p.Mail", KNOWN, [("obj", REFERENCE)])
+    let leak = item(mut sample)
+    let only_known = item(mut sample)
+    let message = sample.instance(KNOWN, [("obj", leak)])
+    let mail = sample.instance("p.Mail", [("obj", only_known)])
+    let long_way = chain_to(mut sample, leak, 3)
+    hold(mut sample, sample.object_array(ARRAY, [message, mail, long_way]))
+    assert path_from_holder(sample, leak)? == "it -> java.lang.Object[][2] -> p.Pair.a -> p.Pair.a -> p.Pair.a"
+    assert path_from_holder(sample, only_known)? == "it -> java.lang.Object[][1] -> p.Mail.obj?"
+}
+
+test "known leaks through static fields and native code depend on the device" {
+    let sample = phone_sample(4)
+    let toast = r"android.widget.Toast$TN"
+    let _ = sample.class(toast, OBJECT, [("a", REFERENCE)])
+    let recent = item(mut sample)
+    let old = item(mut sample)
+    let of_native = item(mut sample)
+    let _ = sample.class_with_statics("android.widget.TextView", OBJECT, [], [("mLastHoveredView", REFERENCE, recent)])
+    let _ = sample.class_with_statics("android.app.ActivityManager", OBJECT, [], [("mContext", REFERENCE, old)])
+    let shown = sample.instance(toast, [("a", of_native)])
+    root(mut sample, 0x01, shown, 4)
+    assert path_texts(sample, [recent])? == ["StickyClass -> static android.widget.TextView.mLastHoveredView?"]
+    // This one is only known up to SDK 23.
+    assert path_texts(sample, [old])? == ["StickyClass -> static android.app.ActivityManager.mContext"]
+    assert path_texts(sample, [of_native])? == ["JniGlobal? -> $toast.a"]
+}
+
+test "a thread leads to its locals, unless it is the main thread" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+    let _ = sample.class("p.Worker", "java.lang.Thread", [])
+    let name = sample.string("worker")
+    let thread = sample.instance("p.Worker", [("name", name)])
+    let leak = item(mut sample)
+    root(mut sample, 0x08, thread, 8)
+    root(mut sample, 0x03, leak, 8)
+    assert path_texts(sample, [leak])? == ["ThreadObject -> p.Worker<local>"]
+    let long_way = chain_to(mut sample, leak, 2)
+    hold(mut sample, long_way)
+    assert path_from_holder(sample, leak)? == "it -> p.Pair.a -> p.Pair.a"
+
+    let quiet = phone_sample(4)
+    let _ = quiet.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+    let main = quiet.string("main")
+    let main_thread = quiet.instance("java.lang.Thread", [("name", main)])
+    let local = item(mut quiet)
+    root(mut quiet, 0x08, main_thread, 8)
+    root(mut quiet, 0x03, local, 8)
+    assert path_from_holder(quiet, local)? == "unreachable"
+}
+
+test "a local of a thread that is not in the dump is a root of its own" {
+    let sample = phone_sample(4)
+    let leak = item(mut sample)
+    root(mut sample, 0x03, leak, 8)
+    assert path_texts(sample, [leak])? == ["JavaFrame"]
+    // Any other root is better.
+    root(mut sample, 0x07, leak, 0)
+    root(mut sample, 0x01, leak, 4)
+    assert path_texts(sample, [leak])? == ["MonitorUsed"]
+}
+
+test "roots of one kind are in the order of the names of their classes" {
+    let sample = phone_sample(4)
+    let _ = sample.class("p.B", OBJECT, [("x", REFERENCE)])
+    let _ = sample.class("p.A", OBJECT, [("x", REFERENCE)])
+    let leak = item(mut sample)
+    let b = sample.instance("p.B", [("x", leak)])
+    let a = sample.instance("p.A", [("x", leak)])
+    root(mut sample, 0x07, b, 0)
+    root(mut sample, 0x07, a, 0)
+    assert path_texts(sample, [leak])? == ["MonitorUsed -> p.A.x"]
+}
+
+test "arrays number the elements that are there" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.Integer", OBJECT, [("value", INT)])
+    let _ = sample.class("java.lang.Integer[]", OBJECT, [])
+    let leak = item(mut sample)
+    let number = sample.instance("java.lang.Integer", [])
+    let elements = sample.object_array(ARRAY, [0, number, 0x77770, leak])
+    let numbers = sample.object_array("java.lang.Integer[]", [0, number, 0x77770])
+    hold(mut sample, sample.instance("p.Pair", [("a", numbers), ("b", elements)]))
+    assert path_from_holder(sample, leak)? == "it -> p.Pair.b -> java.lang.Object[][1]"
+}
+
+test "paths go down the tree and leave out what is behind a leaking object" {
+    let sample = phone_sample(4)
+    let deep = item(mut sample)
+    let hidden = item(mut sample)
+    let shallow = item(mut sample)
+    let alone = item(mut sample)
+    let outer = sample.instance("p.Pair", [("a", hidden)])
+    let left = sample.instance("p.Pair", [("a", chain_to(mut sample, deep, 2)), ("b", outer)])
+    let right = sample.instance("p.Pair", [("a", shallow)])
+    hold(mut sample, sample.instance("p.Pair", [("a", left), ("b", right)]))
+    // The search finds `outer` first. The way to it splits from the one to `deep` below `left`.
+    assert path_texts(sample, [deep, hidden, shallow, outer, alone])? == [
+        "StickyClass -> static p.Holder.it -> p.Pair.a -> p.Pair.b"
+        "StickyClass -> static p.Holder.it -> p.Pair.a -> p.Pair.a -> p.Pair.a -> p.Pair.a"
+        "StickyClass -> static p.Holder.it -> p.Pair.b -> p.Pair.a"
+    ]
+}
+
+test "unreachable objects are listed by kind" {
+    let sample = phone_sample(4)
+    let array = sample.object_array(ARRAY, [])
+    let bytes = sample.primitive_array(BYTES, 1, b"x")
+    let second = item(mut sample)
+    let third = item(mut sample)
+    let found = item(mut sample)
+    hold(mut sample, found)
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let (dump, paths) = saved_paths([bytes, third, array, found, second])?
+        defer heap.Heap.close(move dump)
+        assert [dump.id(object) for object in paths.unreachable] == [second, third, array, bytes]
+    }
+}
+
+test "once only low priority is left, it stays so" {
+    let sample = phone_sample(4)
+    let _ = sample.class(KNOWN, OBJECT, [("obj", REFERENCE)])
+    let behind_first = item(mut sample)
+    let behind_second = item(mut sample)
+    let first = sample.instance(KNOWN, [("obj", chain_to(mut sample, behind_first, 2))])
+    let second = sample.instance(KNOWN, [("obj", chain_to(mut sample, behind_second, 1))])
+    hold(mut sample, sample.instance("p.Pair", [("a", first), ("b", second)]))
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let (dump, paths) = saved_paths([])?
+        defer heap.Heap.close(move dump)
+        let first_number = paths.tree.number_of(dump.index.objects.find(behind_first) ?? 0)
+        let second_number = paths.tree.number_of(dump.index.objects.find(behind_second) ?? 0)
+        // A search that went back to the normal queue would go down the first chain at once.
+        assert second_number != 0 && second_number < first_number
+    }
+}
+
+test "a reference to an object that is not in the dump ends the search" {
+    let field = phone_sample(4)
+    hold(mut field, field.instance("p.Pair", [("b", 0x77770)]))
+    assert failure(field)? == "object 77770 is not in the heap dump, but something refers to it"
+
+    let unreachable = phone_sample(4)
+    let _ = unreachable.instance("p.Pair", [("b", 0x77770)])
+    assert failure(unreachable)? == ""
+
+    let statics = phone_sample(4)
+    hold(mut statics, 0x77770)
+    assert failure(statics)?.contains("77770")
+
+    let frame = phone_sample(4)
+    let _ = frame.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+    root(mut frame, 0x08, frame.instance("java.lang.Thread", []), 8)
+    root(mut frame, 0x03, 0x77770, 8)
+    assert failure(frame)?.contains("77770")
+}
+
+test "an instance that is shorter than its fields ends the search" {
+    let sample = phone_sample(4)
+    let id = sample.next_id()
+    sample.dump.open_segment(0x1c)
+    sample.dump.instance(id, sample.class_id("p.Pair"), b"\0\0\0\0")
+    sample.dump.close_segment()
+    assert failure(sample)? == ""
+    hold(mut sample, id)
+    assert failure(sample)?.contains("shorter than its fields")
+}
+
+test "a dump that does not tell the version of Android is refused" {
+    let sample = heap.SampleHeap.new(4)
+    assert failure(sample)? == "class ${r"android.os.Build$VERSION"} is not in the heap dump"
+}
+
+test "a class that extends a missing one matters once there are threads" {
+    for with_thread in [true, false] {
+        let sample = phone_sample(4)
+        lose_class(mut sample, "p.Gone")
+        let _ = sample.class("p.Orphan", "p.Gone", [])
+        if with_thread {
+            let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+        }
+        assert failure(sample)?.contains("the parent of class") == with_thread
+    }
+}
+
+test "a parent without a name or a parent matters only for an instance that is reached" {
+    for (is_nameless, why) in [(true, "class 7777 or one of its fields has no name"), (false, "is not in the heap dump")] {
+        let sample = phone_sample(4)
+        lose_class(mut sample, "p.Gone")
+        if is_nameless {
+            sample.dump.open_segment(0x1c)
+            sample.dump.plain_class(0x7777, sample.class_id(OBJECT))
+            sample.dump.close_segment()
+        }
+        let _ = sample.class("p.Middle", "p.Gone", [])
+        let _ = sample.class("p.Orphan", "p.Middle", [("a", REFERENCE)])
+        hold(mut sample, item(mut sample))
+        assert failure(sample)? == ""
+        hold(mut sample, sample.instance("p.Orphan", []))
+        assert failure(sample)?.contains(why)
+    }
+}
+
+test "all static fields of a class that is reached must have a name" {
+    let sample = phone_sample(4)
+    lose_name(mut sample, "lost")
+    let _ = sample.class_with_statics("p.Holder", OBJECT, [], [("lost", INT, 3)])
+    assert failure(sample)?.contains("has no name")
+}
+
+test "the kinds of roots are in the order of Shark" {
+    // The tags of two kinds that come right after each other, with the bytes after their ids.
+    let kinds = [
+        (0x08u8, 8u64, "ThreadObject"), (0x06, 4, "ThreadBlock"), (0x05, 0, "StickyClass"), (0x04, 4, "NativeStack")
+        (0x07, 0, "MonitorUsed"), (0x8e, 8, "JniMonitor"), (0x02, 8, "JniLocal"), (0x01, 4, "JniGlobal"), (0x03, 8, "JavaFrame")
+    ]
+    for i in 0..kinds.len() - 1 {
+        let sample = phone_sample(4)
+        let leak = item(mut sample)
+        root(mut sample, kinds[i + 1].0, leak, kinds[i + 1].1)
+        root(mut sample, kinds[i].0, leak, kinds[i].1)
+        assert path_texts(sample, [leak])? == [kinds[i].2.clone()]
+    }
+}
+
+test "a thread has the number of its last root" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+    let thread = sample.instance("java.lang.Thread", [])
+    let early = item(mut sample)
+    let late = item(mut sample)
+    root_of_thread(mut sample, 0x08, thread, 1)
+    root_of_thread(mut sample, 0x08, thread, 2)
+    root_of_thread(mut sample, 0x03, early, 1)
+    root_of_thread(mut sample, 0x03, late, 2)
+    assert path_texts(sample, [early])? == ["JavaFrame"]
+    assert path_texts(sample, [late])? == ["ThreadObject -> java.lang.Thread<local>"]
+}
+
+test "only a thread has locals, and any other way to them is better" {
+    let sample = phone_sample(4)
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE), ("task", REFERENCE)])
+    let local = item(mut sample)
+    let long_way = chain_to(mut sample, local, 2)
+    let thread = sample.instance("java.lang.Thread", [("task", long_way)])
+    let _ = sample.class("android.os.MessageQueue", OBJECT, [("mMessages", REFERENCE)])
+    let odd = sample.instance("android.os.MessageQueue", [])
+    let of_odd = item(mut sample)
+    root_of_thread(mut sample, 0x08, thread, 1)
+    root_of_thread(mut sample, 0x03, local, 1)
+    root_of_thread(mut sample, 0x08, odd, 2)
+    root_of_thread(mut sample, 0x03, of_odd, 2)
+    assert path_texts(sample, [local])? == ["ThreadObject -> java.lang.Thread.task -> p.Pair.a -> p.Pair.a"]
+    assert path_texts(sample, [of_odd])? == []
+}
+
+test "static fields of the runtime are not followed" {
+    for name in [r"$staticOverhead", r"$classOverhead", "<resolved_references>"] {
+        let sample = phone_sample(4)
+        let leak = item(mut sample)
+        let _ = sample.class_with_statics("p.Holder", OBJECT, [], [(name.clone(), REFERENCE, leak)])
+        assert path_from_holder(sample, leak)? == "unreachable"
+    }
+}
+
+test "of several references to an object the first one is on the path" {
+    let sample = phone_sample(4)
+    let leak = item(mut sample)
+    hold(mut sample, sample.instance("p.Pair", [("a", leak), ("b", leak)]))
+    assert path_from_holder(sample, leak)? == "it -> p.Pair.a"
+}
+
+test "a large array is read to its end" {
+    let sample = phone_sample(4)
+    let others = Vec.filled(20_000, 0u64)
+    let leak = item(mut sample)
+    others[5] = item(mut sample)
+    others[9000] = item(mut sample)
+    others[19_999] = leak
+    hold(mut sample, sample.object_array(ARRAY, others))
+    assert path_from_holder(sample, leak)? == "it -> java.lang.Object[][2]"
+}
+
+test "strings, and objects without fields of their own, lead nowhere" {
+    let sample = phone_sample(4)
+    let characters = sample.primitive_array(BYTES, 1, b"x")
+    hold(mut sample, sample.instance("java.lang.String", [("value", characters)]))
+    assert path_from_holder(sample, characters)? == "unreachable"
+
+    // Android gives each object two fields. A class of the same size cannot have more.
+    let small = heap.SampleHeap { dump: hprof.SampleDump.new(4), texts: [], classes: [], last_id: 0x1000 }
+    let _ = small.class(OBJECT, "", [(r"shadow$_klass_", REFERENCE), (r"shadow$_monitor_", INT)])
+    let _ = small.class("p.Odd", OBJECT, [("a", REFERENCE)])
+    let leak = small.instance(OBJECT, [])
+    let odd = small.instance("p.Odd", [("a", leak)])
+    root(mut small, 0x07, odd, 0)
+    assert reached(small, [leak], build("", "", 30))? == [false]
+}
+
+test "the fields of the class that all others extend are not followed" {
+    let sample = heap.SampleHeap { dump: hprof.SampleDump.new(4), texts: [], classes: [], last_id: 0x1000 }
+    let _ = sample.class(OBJECT, "", [("lock", REFERENCE)])
+    let _ = sample.class("p.Locked", OBJECT, [("a", REFERENCE)])
+    let lock = sample.instance(OBJECT, [])
+    let other = sample.instance(OBJECT, [])
+    let locked = sample.instance("p.Locked", [("a", other), ("lock", lock)])
+    root(mut sample, 0x07, locked, 0)
+    assert reached(sample, [lock, other], build("", "", 30))? == [false, true]
+}
+
+/// Whether the search finds these objects.
+fn reached(sample: heap.SampleHeap, ids: [u64], device: AndroidBuild) -> Vec<bool> fails { std.sys.IoError, heap.HeapError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let paths = find_leak_paths(mut dump, [], device)?
+        [paths.tree.number_of(dump.index.objects.find(id) ?? 0) != 0 for id in ids]
+    }
+}
+
+test "a desktop JVM writes the names of classes in another way" {
+    let sample = heap.SampleHeap { dump: hprof.SampleDump.with_format("JAVA PROFILE 1.0.2", 8), texts: [], classes: [], last_id: 0x1000 }
+    let object = "java/lang/Object"
+    let _ = sample.class(object, "", [])
+    let _ = sample.class("java/lang/String", object, [("value", REFERENCE)])
+    let _ = sample.class("java/lang/ref/WeakReference", object, [("referent", REFERENCE)])
+    let _ = sample.class("[Ljava/lang/Integer;", object, [])
+    let _ = sample.class("[Ljava/lang/Object;", object, [])
+    let _ = sample.class("java/util/ArraySet", object, [("mArray", REFERENCE)])
+    let characters = sample.primitive_array(BYTES, 1, b"x")
+    let of_weak = sample.instance(object, [])
+    let of_wrappers = sample.instance(object, [])
+    let of_array = sample.instance(object, [])
+    let elements = [
+        sample.instance("java/lang/String", [("value", characters)])
+        sample.instance("java/lang/ref/WeakReference", [("referent", of_weak)])
+        sample.object_array("[Ljava/lang/Integer;", [of_wrappers])
+        sample.object_array("[Ljava/lang/Object;", [of_array])
+    ]
+    for element in elements {
+        root(mut sample, 0x07, element, 0)
+    }
+    assert reached(sample, [characters, of_weak, of_wrappers, of_array], build("", "", 0))? == [false, false, false, true]
+}
+
+test "the matcher of the nearest class counts" {
+    let sample = sample_of(4, "x", "y", 24)
+    let parent = "android.speech.tts.TextToSpeech"
+    let _ = sample.class(parent, OBJECT, [("mContext", REFERENCE)])
+    let _ = sample.class("android.speech.tts.TtsEngines", parent, [])
+    let leak = item(mut sample)
+    hold(mut sample, sample.instance("android.speech.tts.TtsEngines", [("mContext", leak)]))
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let (dump, paths) = saved_paths([leak])?
+        defer heap.Heap.close(move dump)
+        let patterns: Vec<str> = []
+        for step in paths.steps {
+            if step.link is .Reference(reference) && reference.library_leak is .Some(place) {
+                patterns.push("${paths.matchers[place.to_u64()].pattern}")
+            }
+        }
+        assert patterns == ["instance field android.speech.tts.TtsEngines#mContext"]
+    }
+}
+
+test "a known leak can depend on the build of the device" {
+    let wrapper = r"android.window.WindowOnBackInvokedDispatcher$OnBackInvokedCallbackWrapper"
+    for (build_id, mark) in [("TPP2.220218.008", "?"), ("TPP2", "")] {
+        let sample = sample_of(4, "Google", build_id, 32)
+        let _ = sample.class(wrapper, OBJECT, [("mCallback", REFERENCE)])
+        let leak = item(mut sample)
+        hold(mut sample, sample.instance(wrapper, [("mCallback", leak)]))
+        assert path_from_holder(sample, leak)? == "it -> $wrapper.mCallback$mark"
+    }
+}
+
+test "only arrays of the very classes that wrap a value are left out" {
+    for (class, is_followed) in [("java.lang.Integer[]", false), ("java.lang.IntegerCache[]", true)] {
+        let sample = phone_sample(4)
+        let _ = sample.class(class, OBJECT, [])
+        let leak = item(mut sample)
+        hold(mut sample, sample.object_array(class, [leak]))
+        assert (path_from_holder(sample, leak)? != "unreachable") == is_followed
+    }
+}

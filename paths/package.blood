@@ -1,0 +1,6 @@
+/// Finds what keeps objects in memory: the shortest path from a GC root to each of them.
+Package {
+    name: "paths"
+    caps: [.Fs]
+    deps: [Dep { name: "heap", caps: [.Fs] }, Dep { name: "hprof", caps: [.Fs] }]
+}
