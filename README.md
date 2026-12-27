@@ -62,12 +62,14 @@ Signature: 6bf18730720141e9c09162afb4f4a8a228f9e810
 - `--color auto|always|never` sets the colours. By default they are only for terminals, and only when `NO_COLOR` is not
   set.
 
-`leaking` prints the id and the class of each object:
+`leaking` prints the id and the class of each object, here for the same heap dump. The first one is the leak above:
 
 ```
-Leaking objects: 2
+Leaking objects: 26
 12d368b8 com.example.leakcanary.MainActivity
-12d3a040 android.app.ContextImpl
+12d36b48 com.android.internal.policy.PhoneWindow
+12d36d08 android.app.ContextImpl
+...
 ```
 
 The exit code is 0 when the work is done, with leaks or without. It is 1 only with `--fail-on-leaks`, when the app has
@@ -105,8 +107,11 @@ These hold for the report of `analyze`:
 
 - It has no statistics of the run, no times and no path of the file, only the name of the file.
 - Control characters from the heap dump, and characters that change the direction of a text, are shown as codes such as
-  `\u001b`. They could otherwise change what a terminal shows.
+  `\u001b`. They could otherwise change what a terminal shows. Line breaks and tabs stay, as in Shark, but only in texts
+  of the app such as a tag, a title or a description. In a name, for example of a class, a field or a thread, they are
+  codes too, because such a name could look like another part of the report. `leaking` shows codes for all of them.
 - Sizes always have a dot, as in `211.0 kB`. In Shark this depends on the language of the computer.
+- When `inspect/` or `paths/` fails for one object, there is no report at all.
 - A report of more than 4 GiB is refused, and so is one with more than 256 MiB of different texts.
 - In the JSON, numbers of bytes are exact. The text shows them in 32 bits like Shark, so a sum of 2 GiB or more can look
   negative there.
