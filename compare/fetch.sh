@@ -3,15 +3,22 @@
 # Downloads the sample heap dumps and shark-cli, and checks them against
 # SHA256SUMS. A file that is already there and correct is not downloaded again.
 # The download folder is $HEMATOMA_CACHE, or ~/.cache/hematoma.
+#
+# Usage: compare/fetch.sh [2.14]
+# With 2.14, that version of shark-cli is downloaded too, for cmd/measure.
 
 set -euo pipefail
+
+if (($# > 1)) || [[ $# == 1 && "$1" != 2.14 ]]; then
+  echo "usage: compare/fetch.sh [2.14]" >&2
+  exit 2
+fi
 
 here="$(cd "$(dirname "$0")" && pwd)"
 readonly sums="${here}/SHA256SUMS"
 readonly cache="${HEMATOMA_CACHE:-${HOME}/.cache/hematoma}"
 readonly repo='https://raw.githubusercontent.com/square/leakcanary/v3.0-alpha-9'
 readonly releases='https://github.com/square/leakcanary/releases/download'
-readonly shark='shark-cli-3.0-alpha-9'
 readonly android='shark/shark-android/src/test/resources'
 readonly common='shark/shark/src/test/resources'
 readonly dumps=(
@@ -52,15 +59,24 @@ fetch() {
   rmdir "${part}"
 }
 
+# Downloads shark-cli of version $1 and unpacks it.
+fetch_shark() {
+  local shark="shark-cli-$1" unpack
+  fetch "${releases}/v$1/${shark}.zip" "${cache}/${shark}.zip"
+  if [[ ! -d "${cache}/${shark}" ]]; then
+    unpack="$(mktemp -d "${cache}/unpack.XXXXXX")"
+    unzip -q "${cache}/${shark}.zip" -d "${unpack}"
+    mv "${unpack}/${shark}" "${cache}/${shark}"
+    rmdir "${unpack}"
+  fi
+}
+
 mkdir -p "${cache}/dumps"
 for path in "${dumps[@]}"; do
   fetch "${repo}/${path}" "${cache}/dumps/$(basename "${path}")"
 done
 
-fetch "${releases}/v3.0-alpha-9/${shark}.zip" "${cache}/${shark}.zip"
-if [[ ! -d "${cache}/${shark}" ]]; then
-  unpack="$(mktemp -d "${cache}/unpack.XXXXXX")"
-  unzip -q "${cache}/${shark}.zip" -d "${unpack}"
-  mv "${unpack}/${shark}" "${cache}/${shark}"
-  rmdir "${unpack}"
+fetch_shark 3.0-alpha-9
+if (($# == 1)); then
+  fetch_shark "$1"
 fi
