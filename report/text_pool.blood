@@ -34,7 +34,7 @@ pub fn TextPool.add(mut pool: TextPool, text: str) -> u32 fails { ReportError } 
     if place == known {
         pool.kept_len += text.len()
         if pool.kept_len > MAX_KEPT_LEN {
-            fail .TooLong
+            fail .TooMuchText
         }
         pool.simple_starts.push((text.len() - heap.simple_name(text).len()).to_u32())
     }

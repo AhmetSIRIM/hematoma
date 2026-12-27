@@ -6,6 +6,8 @@ pub enum ReportError {
     Unanswerable { why: heap.HeapError }
     /// A damaged dump can hold few long names and many objects that repeat them.
     TooLong
+    /// The names, labels and reasons, each counted once, do not fit in memory.
+    TooMuchText
     /// The operating system gave no random numbers, which protect the tables of texts.
     NoRandomNumbers { why: std.sys.IoKind }
 }
@@ -15,6 +17,7 @@ impl std.Show for ReportError {
         match x {
             .Unanswerable(why) => s.push("$why")
             .TooLong => s.push("the report would have more than $MAX_REPORT_LEN bytes")
+            .TooMuchText => s.push("the report would have more than $MAX_KEPT_LEN bytes of different texts")
             .NoRandomNumbers(why) => s.push("cannot get random numbers: $why")
         }
     }

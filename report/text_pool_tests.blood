@@ -1,9 +1,10 @@
 namespace report
 
-fn is_too_long(mut pool: TextPool, text: str) -> bool {
+/// Why the text cannot be added.
+fn refusal(mut pool: TextPool, text: str) -> Option<ReportError> {
     match try pool.add(text) {
-        .Ok(_) => false
-        .Err(why) => why is .TooLong
+        .Ok(_) => .None
+        .Err(why) => .Some(why.clone())
     }
 }
 
@@ -24,13 +25,13 @@ test "a few long texts cannot take all memory, and repeats of one come to an end
         let pool = TextPool.new()?
         pool.count(MAX_REPORT_LEN - 1)?
         pool.add("a")?
-        assert is_too_long(mut pool, "a")
+        assert refusal(mut pool, "a") == .Some(.TooLong)
 
         let full = TextPool.new()?
         full.kept_len = MAX_KEPT_LEN - 1
         full.add("a")?
-        assert !is_too_long(mut full, "a")
-        assert is_too_long(mut full, "b")
+        assert refusal(mut full, "a").is_none()
+        assert refusal(mut full, "b") == .Some(.TooMuchText)
     }
 }
 
