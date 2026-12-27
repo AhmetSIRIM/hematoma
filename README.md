@@ -9,7 +9,18 @@ checked against Shark 3.0-alpha-9, the version it follows.
 
 ## Install
 
-There is no download yet. Install [Blood](https://github.com/anomalyco/blood) in the version that `workspace.blood`
+Each [release](https://github.com/AhmetSIRIM/hematoma/releases) has the program for Macs with Apple silicon
+(`macos-arm64`, macOS 15 or later) and for Linux (`linux-x64` and `linux-arm64`, tested on Ubuntu 22.04):
+
+```sh
+curl -fsSL https://github.com/AhmetSIRIM/hematoma/releases/latest/download/hematoma-macos-arm64.tar.gz | tar -xz
+./hematoma-macos-arm64/hematoma --help
+```
+
+On Linux it needs a processor with AVX2 (x64) or with the ARMv8.2 instructions (arm64), which most have since
+about 2015 and 2018.
+
+To build it yourself, install [Blood](https://github.com/anomalyco/blood) in the version that `workspace.blood`
 names, then build one file that runs without Java. It is tested on macOS and Linux.
 
 ```sh

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Clang for `blood build`, through BLOOD_CC. Blood packs relocations in a way that glibc before 2.36
+# cannot read. Its own releases turn that off like this too: the last flag wins, and only linking
+# may get it. The name must not start with "clang", or Blood picks another linker.
+set -euo pipefail
+
+for argument in "$@"; do
+  case "${argument}" in
+    -c | -S | -E | -v | --version | -dumpmachine) exec clang "$@" ;;
+  esac
+done
+exec clang "$@" -Wl,-z,nopack-relative-relocs
