@@ -1,0 +1,99 @@
+name: Release
+
+# Adds the programs for each system to a release. Run it by hand for a release that has none.
+# A pull request that changes the packaging builds and tries them too, but uploads nothing.
+on:
+  pull_request:
+    paths: [.github/workflows/release.yml, 'scripts/*-release.sh', scripts/older-linux/**]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag of the release
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+jobs:
+  build:
+    name: Build for ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            runner: macos-15
+          - target: linux-x64
+            runner: ubuntu-24.04
+          # Blood has no setup for Linux on arm64, so this one is built on x64.
+          - target: linux-arm64
+            runner: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          path: source
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.25
+        with:
+          working-directory: source
+      - if: matrix.target == 'linux-arm64'
+        run: sudo apt-get update && sudo apt-get install --yes gcc-aarch64-linux-gnu
+      - run: scripts/package-release.sh source ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hematoma-${{ matrix.target }}
+          path: hematoma-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  try:
+    name: Try on ${{ matrix.target }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            runner: macos-15
+          - target: linux-x64
+            runner: ubuntu-22.04
+          - target: linux-arm64
+            runner: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: hematoma-${{ matrix.target }}
+      - run: scripts/try-release.sh hematoma-${{ matrix.target }}.tar.gz "$TAG"
+
+  upload:
+    name: Add to the release
+    if: github.event_name != 'pull_request'
+    needs: try
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: sha256sum ./*.tar.gz > SHA256SUMS
+      - run: gh release upload "$TAG" ./*.tar.gz SHA256SUMS
