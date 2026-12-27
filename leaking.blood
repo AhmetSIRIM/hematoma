@@ -36,10 +36,10 @@ priv struct ClassNameInUse {
     text: str
 }
 
-priv fn ClassNameInUse.switch_to(mut class: ClassNameInUse, mut heap: heap.Heap, object: u32) needs { std.sys.Fs } fails { heap.HeapError } {
-    let name = name_in_file(heap, object)
+priv fn ClassNameInUse.switch_to(mut class: ClassNameInUse, mut dump: heap.Heap, object: u32) needs { std.sys.Fs } fails { heap.HeapError } {
+    let name = name_in_file(dump, object)
     if name.is_none() || name != class.name {
-        class.text = report.printable_line(heap.class_name_of(object)?)
+        class.text = heap.printable_line(dump.class_name_of(object)?)
         class.name = name
     }
 }

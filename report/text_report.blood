@@ -46,7 +46,7 @@ priv fn Analysis.write_text_to(analysis: Analysis, mut output: ReportOutput, fil
     output.write("\n\nAn unreachable object is still in memory but LeakCanary could not find a strong reference path\nfrom GC roots.\n")?
     for notes in analysis.unreachable {
         output.write("\n")?
-        output.write(printable(analysis.pool.text(notes.class_name)))?
+        output.write(heap.printable(analysis.pool.text(notes.class_name)))?
         output.write(" ${kind_name(notes.kind)}")?
         analysis.write_status(mut output, "\u{200b}  ", .Leaking, analysis.leaking_reason(notes, "This is a leaking object"))?
         analysis.write_labels(mut output, "\u{200b}  ", notes)?
@@ -58,10 +58,10 @@ priv fn Analysis.write_text_to(analysis: Analysis, mut output: ReportOutput, fil
     output.write("\n\nPlease include this in bug reports and Stack Overflow questions.\n\n")?
     for entry in analysis.metadata.entries() {
         output.write("${entry.key}: ")?
-        output.write(printable(entry.value))?
+        output.write(heap.printable(entry.value))?
         output.write("\n")?
     }
-    output.write("Heap dump file: ${printable_line(file_name)}\n$LINE")?
+    output.write("Heap dump file: ${heap.printable_line(file_name)}\n$LINE")?
 }
 
 priv fn Analysis.write_leak(analysis: Analysis, mut output: ReportOutput, leak: Leak) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
@@ -85,7 +85,7 @@ priv fn Analysis.write_trace(analysis: Analysis, mut output: ReportOutput, trace
         let step = analysis.steps[i]
         let margin = if place == last { "\u{200b}     " } else { "│    " }
         output.write(if place == last { "╰→ " } else { "├─ " })?
-        output.write_in(if place == last { .Title } else { .Plain }, printable(analysis.pool.text(step.notes.class_name)))?
+        output.write_in(if place == last { .Title } else { .Plain }, heap.printable(analysis.pool.text(step.notes.class_name)))?
         output.write(" ${kind_name(step.notes.kind)}")?
         analysis.write_status(mut output, margin, trace.status(place), analysis.reason(trace, place))?
         if analysis.sizes[i] is .Some(size) {
@@ -116,7 +116,7 @@ priv fn Analysis.write_status(analysis: Analysis, mut output: ReportOutput, marg
         .Leaking => output.write_in(.Leaking, "YES")?
     }
     output.write(" (")?
-    output.write(printable(reason))?
+    output.write(heap.printable(reason))?
     output.write(")")?
 }
 
@@ -124,7 +124,7 @@ priv fn Analysis.write_labels(analysis: Analysis, mut output: ReportOutput, marg
     for i in notes.labels_from..notes.labels_to {
         let label = analysis.labels[i.to_u64()]
         output.write("\n$margin")?
-        output.write(printable(analysis.pool.text(label)))?
+        output.write(heap.printable(analysis.pool.text(label)))?
     }
 }
 
@@ -132,8 +132,8 @@ priv fn Analysis.write_labels(analysis: Analysis, mut output: ReportOutput, marg
 priv fn Analysis.write_reference(analysis: Analysis, mut output: ReportOutput, next: TraceStep, is_suspect: bool) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
     let .Reference { kind, owner, name } = next.holder else { return }
     let start = if kind is .StaticField { "    ↓ static " } else { "    ↓ " }
-    start.push(printable(without_brackets(analysis.pool.simple_name(owner))))
-    let shown = printable(analysis.pool.text(name))
+    start.push(heap.printable(without_brackets(analysis.pool.simple_name(owner))))
+    let shown = heap.printable(analysis.pool.text(name))
     match kind {
         .InstanceField | .StaticField => start.push(".")
         .ArrayEntry => shown = "[$shown]"
@@ -142,8 +142,8 @@ priv fn Analysis.write_reference(analysis: Analysis, mut output: ReportOutput, n
     output.write("│$start")?
     output.write_in(if is_suspect { .Suspect } else { .Plain }, shown)?
     if is_suspect {
-        output.write("\n│${" ".repeat(width(start))}")?
-        output.write_in(.Suspect, "~".repeat(width(shown)))?
+        output.write("\n│${" ".repeat(heap.width(start))}")?
+        output.write_in(.Suspect, "~".repeat(heap.width(shown)))?
     }
     output.write("\n")?
 }

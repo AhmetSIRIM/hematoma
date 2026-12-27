@@ -58,6 +58,6 @@ priv fn not_written(kind: std.sys.IoKind) -> u8 needs { std.sys.Stdio } {
 
 /// Paths and names from the heap dump can hold anything, but an error is one line.
 priv fn failed(message: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("hematoma: ${report.printable_line(message)}")
+    std.sys.Stdio.eprintln("hematoma: ${heap.printable_line(message)}")
     FAILED
 }

@@ -1,4 +1,4 @@
-namespace report
+namespace heap
 
 test "only control characters are replaced" {
     let plain = "Übung 漢字 😀 \u{a0}\u{200b} \"~\" \\u001b"

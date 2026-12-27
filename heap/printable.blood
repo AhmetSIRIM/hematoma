@@ -1,4 +1,4 @@
-namespace report
+namespace heap
 
 /// The text with a code such as `\u001b` in place of each control character, except line breaks and
 /// tabs, and of each character that turns the direction of a text. Text from a heap dump could
