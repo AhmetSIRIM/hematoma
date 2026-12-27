@@ -1,8 +1,7 @@
 # The JSON of `hematoma analyze --json`
 
 One object on one line, in ASCII. All fields below are always there, except where a table says otherwise; one that has
-no value is `null`. `formatVersion` goes up when a field changes its meaning or goes away. New fields can come at any
-time.
+no value is `null`.
 
 | Field | Value |
 |---|---|
@@ -13,6 +12,10 @@ time.
 | `libraryLeaks` | known leaks of Android and libraries, which the app can rarely fix |
 | `unreachableObjects` | leaking objects without a path from a GC root |
 | `metadata` | facts about the device, the app and the heap, see below |
+
+There is no JSON when the whole object would have more than 4 GiB, or when its different texts have more than 256 MiB
+together. The text report has the same limits, but the JSON reaches the first one earlier: it has all traces, and it
+writes special characters as longer codes.
 
 Numbers of bytes are never negative and stop at 9007199254740991. The text report shows the numbers of Shark, which
 wrap around at 32 bits, so it can differ above 2 GB.
@@ -31,9 +34,12 @@ A trace is a path to one leaking object:
 
 | Field | Value |
 |---|---|
-| `gcRoot` | `kind`, such as `jniGlobal`, and `description`, the words of the text report |
+| `gcRoot` | `kind`, see below, and `description`, the words of the text report |
 | `retainedBytes`, `retainedObjectCount` | the largest numbers among its leaking objects |
 | `steps` | the objects from the root to the leaking object |
+
+The `kind` of a GC root is `jniGlobal`, `jniLocal`, `javaFrame`, `nativeStack`, `stickyClass`, `threadBlock`,
+`monitorUsed`, `threadObject` or `jniMonitor`.
 
 A step is an object, and so is an unreachable object, which has only the first six fields:
 
@@ -69,7 +75,13 @@ The metadata has the facts at the end of the text report:
 | `databases` | a list of objects with `name` and `isOpen` |
 | `retainedYetClearedCount` | references of LeakCanary whose object was retained and is gone in the meantime |
 
+A bitmap is large when it has over 10% more pixels than the largest display. Without a display in the heap dump, none is.
+
 ## What can change
 
+`formatVersion` goes up when a field is removed or renamed, or when its meaning changes. It stays the same for a new field
+and for a new value of a `kind`, a `type` or a `status`, so a program must accept fields and values that it does not know.
+
 `labels`, `statusReason` and the `description` of a root or library leak are texts for people. Their wording can change
-at any time, so a program should use the other fields.
+at any time, so a program should use the other fields. Names in labels and reasons,
+and nowhere else, have codes such as `\u001b` in place of control characters.
