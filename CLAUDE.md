@@ -19,3 +19,11 @@ Finds memory leaks in Android heap dumps, with the same answers as Shark (https:
 - Commits are atomic and build on their own. Everything in the repository is in short, plain English.
 
   Why: any commit can be reviewed or reverted alone, and anyone can read it.
+
+- The tools under `cmd/` are Go. They use only the standard library, and pass `gofmt`, `go vet ./...` and
+  `go test ./...`.
+
+  Why: they decide whether hematoma may be trusted, and how fast it is said to be.
+
+- The files in `compare/` that run Shark are Java because Shark is Java bytecode, and the heap dump generator is Java
+  because only a JVM can dump itself.
