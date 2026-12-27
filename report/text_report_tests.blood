@@ -228,3 +228,17 @@ test "a text of the app keeps its lines" {
     paths.hold(mut sample, end)
     assert text_of(sample, false)?.contains("because one\n\ttwo and Activity#mDestroyed is true)\n")
 }
+
+test "a label keeps its lines, and a value of the metadata has one" {
+    let sample = app_sample()
+    let _ = sample.class("android.app.Fragment", OBJECT, [("mFragmentManager", REFERENCE), ("mTag", REFERENCE)])
+    paths.hold(mut sample, sample.instance("android.app.Fragment", [("mTag", sample.string("one\n\ttwo"))]))
+    let analysis = analyzed(sample)?
+    analysis.metadata.process_name = .Some("p.app\n====\tx")
+    provide { std.sys.Stdio.Capture } {
+        analysis.write_text("a.hprof", false, MAX_REPORT_LEN)?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("\n\u{200b}     Fragment.mTag=one\n\ttwo\n")
+        assert text.contains("\nApp process name: p.app\\u000a====\\u0009x\n")
+    }
+}
