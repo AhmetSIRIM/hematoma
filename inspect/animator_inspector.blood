@@ -139,8 +139,8 @@ priv fn AnimatorInspector.elements(mut animators: AnimatorInspector, mut heap: h
     let end = std.num.min(size, array.len)
     while animators.known_elements[known].seen < end && animators.known_elements[known].broken.is_none() {
         let i = animators.known_elements[known].seen
-        animators.known_elements[known].seen += 1
         let element = heap.element(array, i)?
+        animators.known_elements[known].seen += 1
         if element.as_id().is_none() {
             continue
         }

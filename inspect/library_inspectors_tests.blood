@@ -277,3 +277,33 @@ test "a listener behind the end of a list is not looked at" {
         assert inspector.lines_about(mut dump, animators[2])? == ["mListeners[0] = int[]"]
     }
 }
+
+test "a listener that could not be read is not taken for one that is not there" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class(ARRAY_LIST, OBJECT, [("elementData", REFERENCE), ("size", INT)])
+    let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+    let _ = sample.class("p.Listener", OBJECT, [])
+    let elements = 0x900_000u64
+    let list = sample.instance(ARRAY_LIST, [("elementData", elements), ("size", 2)])
+    let animator = sample.instance("android.animation.Animator", [("mListeners", list)])
+    let places: Vec<u64> = [0, sample.instance("p.Listener", [])]
+    // Keeps the end of the file out of what is read together with the list.
+    let _ = sample.primitive_array(BOOLEAN, 1_000_000, Vec.filled(1_000_000, 0u8))
+    sample.dump.open_segment(0x1c)
+    sample.dump.object_array(elements, sample.class_id(OBJECT), places)
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let inspector = ObjectInspector.new(mut dump, [])?
+        // The file can shrink while it is read.
+        let len = dump.file.len
+        dump.file.len = len - 4
+        for _ in 0..2 {
+            assert (try inspector.lines_about(mut dump, animator)).is_err()
+        }
+        dump.file.len = len
+        assert inspector.lines_about(mut dump, animator)? == ["mListeners[1] = p.Listener"]
+    }
+}
