@@ -1,0 +1,186 @@
+namespace inspect
+
+/// Inspects activities, services and the contexts around them.
+struct ComponentInspector {
+    activity: heap.Name
+    application: heap.Name
+    destroyed: heap.FieldKey
+    manager_context: heap.FieldKey
+    outer_context: heap.FieldKey
+    /// Read when the first service is met: without one, Shark does not look for them.
+    alive_services: Option<Result<Vec<u64>, heap.HeapError>>
+}
+
+/// What the label for a field with a context is made of. Fields of a damaged dump can share one long
+/// name, so the text is only put together for a label that is new.
+@derive(Copy, Eq, Hash)
+priv struct ContextLabel {
+    /// The index of the name of the field.
+    field: u32
+    /// The index of the name of the class of the context.
+    class: Option<u32>
+    /// The same for the component that it wraps, or `None` when it wraps none.
+    wrapped_class: Option<u32>
+    is_activity: bool
+    is_destroyed: Option<bool>
+}
+
+pub fn ComponentInspector.new(mut heap: heap.Heap) -> ComponentInspector needs { std.sys.Fs } fails { heap.HeapError } {
+    ComponentInspector {
+        activity: heap.name(ACTIVITY)?
+        application: heap.name(APPLICATION)?
+        destroyed: heap.key(ACTIVITY, "mDestroyed")?
+        manager_context: heap.key("android.app.ApplicationContextManager", "mContext")?
+        outer_context: heap.key("android.app.ContextImpl", "mOuterContext")?
+        alive_services: .None
+    }
+}
+
+pub fn ComponentInspector.add_activity(components: ComponentInspector, mut heap: heap.Heap, activity: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    // Before API 17 an activity does not tell.
+    if heap.get(activity, components.destroyed)?.is_none() {
+        return
+    }
+    if heap.need_bool(activity, components.destroyed)? {
+        findings.leaking("Activity#mDestroyed is true")?
+    } else {
+        findings.not_leaking("Activity#mDestroyed is false")?
+    }
+}
+
+pub fn ComponentInspector.add_service(mut components: ComponentInspector, mut heap: heap.Heap, service: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    if components.alive_services.is_none() {
+        components.alive_services = .Some(try leaks.alive_service_ids(mut heap))
+    }
+    let is_alive = match components.alive_services {
+        .Some(.Ok(alive)) => (try alive.binary_search(heap.id(service))).is_ok()
+        .Some(.Err(why)) => fail why.clone()
+        .None => false
+    }
+    if is_alive {
+        findings.not_leaking("Service held by ActivityThread")?
+    } else {
+        findings.leaking("Service not held by ActivityThread")?
+    }
+}
+
+/// Adds a label for each field that leads to a context.
+pub fn ComponentInspector.add_context_fields(components: ComponentInspector, mut heap: heap.Heap, mut contexts: leaks.AndroidContexts, mut profiles: ClassProfiles, instance: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let class = heap.class_of(instance)?
+    let labels: Set<ContextLabel> = Set.new()
+    let all_len = profiles.of(heap, class).values_len
+    let declaring = profiles.of(heap, class).with_references
+    while declaring != hprof.NONE {
+        // The values of a class are followed by those of its parents.
+        let offset = (all_len - profiles.of(heap, declaring).values_len).to_u32()
+        for i in 0..heap.index.classes.fields(declaring).len() {
+            let field = heap.index.classes.fields(declaring)[i]
+            if field.value_type is .Reference {
+                let place = heap.FieldPlace { declaring, name: field.name, offset, value_type: field.value_type }
+                components.add_context_field(mut heap, mut contexts, mut profiles, instance, place, mut labels, mut findings)?
+            }
+            offset += field.value_type.size(heap.index.header.id_size).to_u32()
+        }
+        declaring = if heap.parent(declaring)? is .Some(parent) { profiles.of(heap, parent).with_references } else { hprof.NONE }
+    }
+}
+
+priv fn ComponentInspector.add_context_field(components: ComponentInspector, mut heap: heap.Heap, mut contexts: leaks.AndroidContexts, mut profiles: ClassProfiles, instance: u32, place: heap.FieldPlace, mut labels: Set<ContextLabel>, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(context) = heap.target_instance(heap.value_in(instance, place)?)? else { return }
+    let profile = profiles.of(heap, heap.class_of(context)?)
+    if !profile.is_context {
+        // Shark can meet a gap in its search for the class of contexts.
+        profiles.check(profile.search_failure)?
+        return
+    }
+    let component = contexts.component(mut heap, context)?
+    let is_activity = false
+    let is_destroyed: Option<bool> = .None
+    let wrapped: Option<u32> = .None
+    if component is .Some(found) {
+        is_activity = heap.is_instance_of(found, components.activity)?
+        if is_activity && heap.get(found, components.destroyed)? is .Some(value) {
+            is_destroyed = value.as_bool()
+        }
+        if contexts.is_wrapper(heap, context)? {
+            wrapped = .Some(heap.class_of(found)?)
+        }
+    }
+    let label = ContextLabel {
+        field: place.name
+        class: heap.index.classes.name(heap.class_of(context)?)
+        wrapped_class: if wrapped is .Some(class) { heap.index.classes.name(class) } else { .None }
+        is_activity
+        is_destroyed
+    }
+    if !labels.insert(label) {
+        return
+    }
+    let text = "${heap.field_name(place)?} instance of ${heap.class_name_of(context)?}"
+    if wrapped is .Some(class) {
+        text.push(if is_activity { ", wrapping activity " } else { ", wrapping " })
+        text.push(heap.class_name(class)?)
+    }
+    if is_activity {
+        text.push(" with mDestroyed = ")
+        text.push(if is_destroyed is .Some(flag) { "$flag" } else { "UNKNOWN" })
+    }
+    findings.label(text)?
+}
+
+pub fn ComponentInspector.add_wrapper(components: ComponentInspector, mut heap: heap.Heap, mut names: SimpleNames, mut contexts: leaks.AndroidContexts, wrapper: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let class = heap.class_of(wrapper)?
+    names.check(mut heap, class)?
+    let .Some(component) = contexts.component(mut heap, wrapper)? else {
+        findings.label("${names.of(mut heap, class)?} does not wrap a known Android context")?
+        return
+    }
+    if heap.is_instance_of(component, components.activity)? {
+        if heap.get(component, components.destroyed)?.is_none() {
+            return
+        }
+        // Before the name, which can be long and is only copied to be printed.
+        let is_destroyed = heap.need_bool(component, components.destroyed)?
+        let name = names.of(mut heap, class)?
+        if is_destroyed {
+            findings.leaking("$name wraps an Activity with Activity.mDestroyed true")?
+        } else {
+            // No reason: the wrapper may have to go before the activity.
+            findings.label("$name wraps an Activity with Activity.mDestroyed false")?
+        }
+    } else if heap.is_instance_of(component, components.application)? {
+        findings.label("${names.of(mut heap, class)?} wraps an Application context")?
+    } else {
+        findings.label("${names.of(mut heap, class)?} wraps a Service context")?
+    }
+}
+
+pub fn ComponentInspector.add_context_manager(components: ComponentInspector, mut heap: heap.Heap, manager: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let context = heap.need_instance(manager, components.manager_context)?
+    let outer = heap.need_instance(context, components.outer_context)?
+    components.add_outer_context(mut heap, manager, outer, "ApplicationContextManager.mContext", mut findings)?
+}
+
+pub fn ComponentInspector.add_context_impl(components: ComponentInspector, mut heap: heap.Heap, context: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let outer = heap.need_instance(context, components.outer_context)?
+    components.add_outer_context(mut heap, context, outer, "ContextImpl", mut findings)?
+}
+
+/// Says what the outer context of the inspected `object` is.
+priv fn ComponentInspector.add_outer_context(components: ComponentInspector, mut heap: heap.Heap, object: u32, outer: u32, holder: str, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let text = "$holder.mOuterContext is an instance of ${heap.class_name_of(outer)?}"
+    if heap.is_instance_of(outer, components.activity)? {
+        let is_destroyed = if heap.get(outer, components.destroyed)? is .Some(value) { value.as_bool() } else { Option<bool>.None }
+        match is_destroyed {
+            .Some(true) => findings.leaking("$text with Activity.mDestroyed true")?
+            .Some(false) => findings.not_leaking("$text with Activity.mDestroyed false")?
+            .None => findings.label(text)?
+        }
+    } else if heap.is_instance_of(outer, components.application)? {
+        findings.not_leaking("$text which extends android.app.Application")?
+    } else if heap.id(outer) == heap.id(object) {
+        findings.label("$holder.mOuterContext == ContextImpl.this: not tied to any particular lifecycle")?
+    } else {
+        findings.label(text)?
+    }
+}

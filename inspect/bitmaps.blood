@@ -1,0 +1,107 @@
+namespace inspect
+
+const BITMAP: str = "android.graphics.Bitmap"
+const DISPLAY_METRICS: str = "android.util.DisplayMetrics"
+const CLEANER: str = "sun.misc.Cleaner"
+const CLEANER_THUNK: str = "libcore.util.NativeAllocationRegistry$$CleanerThunk"
+const ALLOCATION_REGISTRY: str = "libcore.util.NativeAllocationRegistry"
+
+/// The bitmaps in the heap. Like in Shark, all sums wrap around at 32 bits.
+@derive(Copy, Eq)
+priv struct BitmapTotals {
+    count: i32
+    bytes: i32
+    /// Of bitmaps with at least a tenth more pixels than the largest display.
+    large_count: i32
+    large_bytes: i32
+}
+
+/// `None` when the heap dump has no class for bitmaps.
+priv fn read_bitmap_totals(mut heap: heap.Heap) -> Option<BitmapTotals> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(BITMAP)?) else { return .None }
+    let pixel_limit = (largest_display_pixels(mut heap)?.to_f64() * 1.1).to_i32()
+    let sizes = read_native_sizes(mut heap)?
+    let width = heap.key(BITMAP, "mWidth")?
+    let height = heap.key(BITMAP, "mHeight")?
+    let totals = BitmapTotals { count: 0, bytes: 0, large_count: 0, large_bytes: 0 }
+    for bitmap in all_instances(heap, class)? {
+        let pixels = pixels_of(mut heap, bitmap, width, height)?
+        let bytes = native_size_of(sizes, heap.id(bitmap))
+        totals.count = totals.count.wrapping_add(1)
+        totals.bytes = totals.bytes.wrapping_add(bytes)
+        if pixel_limit > 0 && pixels > pixel_limit {
+            totals.large_count = totals.large_count.wrapping_add(1)
+            totals.large_bytes = totals.large_bytes.wrapping_add(bytes)
+        }
+    }
+    .Some(totals)
+}
+
+/// 0 when the heap dump has no class for displays. Fails when it has one without any instance, like
+/// Shark.
+priv fn largest_display_pixels(mut heap: heap.Heap) -> i32 needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(class) = heap.class_named(heap.name(DISPLAY_METRICS)?) else { return 0 }
+    let width = heap.key(DISPLAY_METRICS, "widthPixels")?
+    let height = heap.key(DISPLAY_METRICS, "heightPixels")?
+    let largest: Option<i32> = .None
+    for display in direct_instances(heap, class) {
+        let pixels = pixels_of(mut heap, display, width, height)?
+        largest = .Some(std.num.max(largest ?? pixels, pixels))
+    }
+    if largest is .Some(pixels) { pixels } else { fail .NoInstanceOf(DISPLAY_METRICS) }
+}
+
+priv fn pixels_of(mut heap: heap.Heap, instance: u32, width: heap.FieldKey, height: heap.FieldKey) -> i32 needs { std.sys.Fs } fails { heap.HeapError } {
+    (heap.get_int(instance, width)? ?? 0).wrapping_mul(heap.get_int(instance, height)? ?? 0)
+}
+
+/// Memory outside the heap that is freed together with an object.
+@derive(Copy)
+priv struct NativeSize {
+    owner_id: u64
+    bytes: i32
+}
+
+/// The native memory of all objects, in ascending order of their ids. An object can come several
+/// times.
+///
+/// A cleaner refers to the object and to a thunk, which knows the registry with the size.
+priv fn read_native_sizes(mut heap: heap.Heap) -> Vec<NativeSize> needs { std.sys.Fs } fails { heap.HeapError } {
+    let sizes: Vec<NativeSize> = []
+    let .Some(class) = heap.class_named(heap.name(CLEANER)?) else { return sizes }
+    let thunk_class = heap.name(CLEANER_THUNK)?
+    let registry_class = heap.name(ALLOCATION_REGISTRY)?
+    let thunk_key = heap.key(CLEANER, "thunk")?
+    let referent_key = heap.key("java.lang.ref.Reference", "referent")?
+    let registry_key = heap.key(CLEANER_THUNK, "this$$0")?
+    let size_key = heap.key(ALLOCATION_REGISTRY, "size")?
+    for cleaner in direct_instances(heap, class) {
+        let referent = heap.get(cleaner, referent_key)?
+        let .Some(owner) = referent else { continue }
+        let .Some(owner_id) = owner.as_id() else { continue }
+        let .Some(thunk) = follow(mut heap, cleaner, thunk_key, thunk_class)? else { continue }
+        let .Some(registry) = follow(mut heap, thunk, registry_key, registry_class)? else { continue }
+        let bytes = if heap.get(registry, size_key)? is .Some(size) { size.as_long() ?? 0 } else { 0 }
+        sizes.push(NativeSize { owner_id, bytes: bytes.to_i32() })
+    }
+    sizes.sort_by { a, b => a.owner_id.cmp(b.owner_id) }
+    sizes
+}
+
+/// The instance of `class` that a field leads to, or `None` when the field is missing or leads to
+/// something else.
+priv fn follow(mut heap: heap.Heap, instance: u32, key: heap.FieldKey, class: heap.Name) -> Option<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(field) = heap.get(instance, key)? else { return .None }
+    let .Some(target) = heap.target_instance(field)? else { return .None }
+    if heap.is_instance_of(target, class)? { .Some(target) } else { .None }
+}
+
+priv fn native_size_of(sizes: [NativeSize], owner_id: u64) -> i32 {
+    let bytes: i32 = 0
+    let place = sizes.partition_point { size => size.owner_id < owner_id }
+    while place < sizes.len() && sizes[place].owner_id == owner_id {
+        bytes = bytes.wrapping_add(sizes[place].bytes)
+        place += 1
+    }
+    bytes
+}

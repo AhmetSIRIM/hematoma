@@ -1,0 +1,71 @@
+namespace inspect
+
+const COMPOSITION: str = "androidx.compose.runtime.CompositionImpl"
+
+/// Inspects the objects that run Jetpack Compose.
+@derive(Copy)
+struct ComposeInspector {
+    recomposer_state: heap.FieldKey
+    flow_state: heap.FieldKey
+    enum_name: heap.FieldKey
+    /// Only in old versions of Compose.
+    composition_disposed: heap.FieldKey
+    composition_state: heap.FieldKey
+}
+
+pub fn ComposeInspector.new(mut heap: heap.Heap) -> ComposeInspector needs { std.sys.Fs } fails { heap.HeapError } {
+    ComposeInspector {
+        recomposer_state: heap.key("androidx.compose.runtime.Recomposer", "_state")?
+        flow_state: heap.key("kotlinx.coroutines.flow.StateFlowImpl", "_state")?
+        enum_name: heap.key("java.lang.Enum", "name")?
+        composition_disposed: heap.key(COMPOSITION, "disposed")?
+        composition_state: heap.key(COMPOSITION, "state")?
+    }
+}
+
+pub fn ComposeInspector.add_recomposer(compose: ComposeInspector, mut heap: heap.Heap, recomposer: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let flow = heap.need_instance(recomposer, compose.recomposer_state)?
+    let .Some(field) = heap.get(flow, compose.flow_state)? else { return }
+    let .Some(state) = heap.target_instance(field)? else { return }
+    let .Some(text) = heap.text(heap.need(state, compose.enum_name)?)? else { fail heap.wrong_field(state, compose.enum_name, "a string") }
+    if one_of(mut heap, text, ["ShutDown", "ShuttingDown"])? is .Some(name) {
+        findings.leaking("Recomposer is in state $name")?
+    } else if one_of(mut heap, text, ["Inactive", "InactivePendingWork"])? is .Some(name) {
+        findings.label("Recomposer is in state $name")?
+    } else if one_of(mut heap, text, ["PendingWork", "Idle"])? is .Some(name) {
+        findings.not_leaking("Recomposer is in state $name")?
+    }
+}
+
+pub fn ComposeInspector.add_composition(compose: ComposeInspector, mut heap: heap.Heap, composition: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    if heap.get(composition, compose.composition_disposed)?.is_some() {
+        if heap.need_bool(composition, compose.composition_disposed)? {
+            findings.leaking("Composition disposed")?
+        } else {
+            findings.not_leaking("Composition not disposed")?
+        }
+        return
+    }
+    if heap.get(composition, compose.composition_state)?.is_none() {
+        findings.label("Composition disposal state unknown (no disposed or state field)")?
+        return
+    }
+    match heap.need_int(composition, compose.composition_state)? {
+        0 => findings.not_leaking("Composition running")?
+        1 => findings.label("Composition deactivated")?
+        2 => findings.label("Composition inconsistent")?
+        3 => findings.leaking("Composition disposed")?
+        state => findings.label("Composition state: $state")?
+    }
+}
+
+/// The one of the names that the text is, if any. A damaged dump can share a long text, which is not
+/// read here.
+priv fn one_of(mut heap: heap.Heap, text: heap.JavaText, names: [str]) -> Option<str> needs { std.sys.Fs } fails { heap.HeapError } {
+    for name in names {
+        if heap.is_text(text, name)? {
+            return .Some(name.clone())
+        }
+    }
+    .None
+}

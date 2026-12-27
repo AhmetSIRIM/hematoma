@@ -15,11 +15,16 @@ pub enum HeapError {
     /// A class whose instances would be longer than the file.
     FieldsTooLong { id: u64 }
     NoClassNamed { name: str }
+    NoInstanceOf { name: str }
     NoField { id: u64, field: str }
     WrongField { id: u64, field: str, expected: str }
     /// An instance with fewer bytes than its fields need.
     ShortInstance { id: u64 }
     WrongString { id: u64 }
+    /// A view that is one of the parents of its own parent. Shark would follow them forever.
+    ViewLoop { id: u64 }
+    /// An object with more text to print than any real one has.
+    TooMuchText { id: u64 }
 }
 
 impl std.Show for HeapError {
@@ -32,10 +37,13 @@ impl std.Show for HeapError {
             .NoName(id) => s.push("class ${hex(id)} or one of its fields has no name")
             .FieldsTooLong(id) => s.push("the fields of class ${hex(id)} need more bytes than the file has")
             .NoClassNamed(name) => s.push("class $name is not in the heap dump")
+            .NoInstanceOf(name) => s.push("the heap dump has class $name, but no instance of it")
             .NoField { id, field } => s.push("object ${hex(id)} has no field $field")
             .WrongField { id, field, expected } => s.push("field $field of object ${hex(id)} is not $expected")
             .ShortInstance(id) => s.push("object ${hex(id)} is shorter than its fields")
             .WrongString(id) => s.push("the string ${hex(id)} has no usable text")
+            .ViewLoop(id) => s.push("the parents of view ${hex(id)} lead back to it")
+            .TooMuchText(id) => s.push("object ${hex(id)} has too much text to print")
         }
     }
 }

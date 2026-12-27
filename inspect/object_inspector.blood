@@ -1,0 +1,188 @@
+namespace inspect
+
+const ACTIVITY: str = "android.app.Activity"
+const APPLICATION: str = "android.app.Application"
+const SERVICE: str = "android.app.Service"
+
+/// Says what a leak report prints about single objects, like the default inspectors of Shark. What
+/// takes work once per heap dump is kept in it, so one inspector should do for the whole dump.
+pub struct ObjectInspector {
+    priv topics: Vec<Topic>
+    /// Bytes of texts that may still be read without being printed. One number for the whole dump,
+    /// because many objects can share the same long texts.
+    priv unprinted_left: u64
+    priv profiles: ClassProfiles
+    priv references: Vec<leaks.KeyedReference>
+    /// The indexes of the references, in ascending order of the ids they refer to.
+    priv by_referent: Vec<u32>
+    priv anonymous: AnonymousClasses
+    priv names: SimpleNames
+    priv contexts: leaks.AndroidContexts
+    priv lifecycles: leaks.LifecycleStates
+    priv components: ComponentInspector
+    priv views: ViewInspector
+    priv windows: WindowInspector
+    priv fragments: FragmentInspector
+    priv messages: MessageInspector
+    priv receivers: ReceiverInspector
+    priv mortar: MortarInspector
+    priv compose: ComposeInspector
+    priv animators: AnimatorInspector
+}
+
+/// `references` are all references of LeakCanary in the dump, from `leaks.read_keyed_references`.
+pub fn ObjectInspector.new(mut heap: heap.Heap, move references: Vec<leaks.KeyedReference>) -> ObjectInspector needs { std.sys.Fs } fails { heap.HeapError } {
+    let table = inspections()
+    let by_referent = [i.to_u32() for i in 0..references.len()]
+    by_referent.sort_by { a, b =>
+        let first = references[a.to_u64()].referent
+        let second = references[b.to_u64()].referent
+        if first == second { a.cmp(b) } else { first.cmp(second) }
+    }
+    ObjectInspector {
+        topics: [inspection.topic for inspection in table]
+        unprinted_left: MAX_UNPRINTED_LEN
+        profiles: ClassProfiles.new(mut heap, table)?
+        references: move references
+        by_referent: move by_referent
+        anonymous: AnonymousClasses.new(mut heap)?
+        names: SimpleNames.new()
+        contexts: leaks.AndroidContexts.new(mut heap)?
+        lifecycles: leaks.LifecycleStates.new(mut heap)?
+        components: ComponentInspector.new(mut heap)?
+        views: ViewInspector.new(mut heap)?
+        windows: WindowInspector.new(mut heap)?
+        fragments: FragmentInspector.new(mut heap)?
+        messages: MessageInspector.new(mut heap)?
+        receivers: ReceiverInspector.new(mut heap)?
+        mortar: MortarInspector.new(mut heap)?
+        compose: ComposeInspector.new(mut heap)?
+        animators: AnimatorInspector.new(mut heap)?
+    }
+}
+
+/// All labels and reasons for the object. Fails where the analysis of Shark ends with an error, and
+/// for each object after the texts of a damaged dump took too much work.
+pub fn ObjectInspector.inspect(mut inspector: ObjectInspector, mut heap: heap.Heap, object: u32) -> ObjectFindings needs { std.sys.Fs } fails { heap.HeapError } {
+    if inspector.unprinted_left == 0 {
+        fail .TooMuchText(heap.id(object))
+    }
+    let read_before = heap.text_len_read
+    let draft = FindingsDraft.new(heap.id(object), inspector.unprinted_left)
+    let outcome = try inspector.collect(mut heap, object, mut draft)
+    let added_len = draft.len + (inspector.unprinted_left - draft.repeats_left)
+    let printed_len = if outcome.is_ok() { draft.len } else { 0 }
+    // A text can be read and then not even be added, when an error follows.
+    let unprinted_len = std.num.max(added_len, heap.text_len_read - read_before) - printed_len
+    inspector.unprinted_left -= std.num.min(unprinted_len, inspector.unprinted_left)
+    outcome?
+    let FindingsDraft { findings, .. } = move draft
+    findings
+}
+
+priv fn ObjectInspector.collect(mut inspector: ObjectInspector, mut heap: heap.Heap, object: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    inspector.add_watch(mut heap, object, mut findings)?
+    match heap.index.objects.kind(object) {
+        .Class => findings.not_leaking("a class is never leaking")?
+        .Instance => inspector.inspect_instance(mut heap, object, mut findings)?
+        .ObjectArray | .PrimitiveArray => {}
+    }
+    findings.drop_repeats()?
+}
+
+/// Says that LeakCanary watched the object, once for each reference to it.
+priv fn ObjectInspector.add_watch(inspector: ObjectInspector, mut heap: heap.Heap, object: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let id = heap.id(object)
+    // References can share one long text, which is printed once.
+    let descriptions: Set<Option<heap.JavaText>> = Set.new()
+    let keys: Set<heap.JavaText> = Set.new()
+    let place = inspector.by_referent.view_of().partition_point { i => inspector.references[i.to_u64()].referent < id }
+    while place < inspector.by_referent.len() {
+        let i = inspector.by_referent[place].to_u64()
+        if inspector.references[i].referent != id {
+            break
+        }
+        if descriptions.insert(inspector.references[i].description) {
+            let description = if inspector.references[i].description is .Some(text) { heap.read_text(text)? } else { "Unknown (legacy)" }
+            let watched = "ObjectWatcher was watching this"
+            findings.leaking(if description.is_empty() { watched } else { "$watched because $description" })?
+        }
+        if keys.insert(inspector.references[i].key) {
+            findings.label("key = ${heap.read_text(inspector.references[i].key)?}")?
+        }
+        if inspector.references[i].watched_millis is .Some(millis) {
+            findings.label("watchDurationMillis = $millis")?
+        }
+        if inspector.references[i].retained_millis is .Some(millis) {
+            findings.label("retainedDurationMillis = $millis")?
+        }
+        place += 1
+    }
+}
+
+priv fn ObjectInspector.inspect_instance(mut inspector: ObjectInspector, mut heap: heap.Heap, instance: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let class = heap.class_of(instance)?
+    let profile = inspector.profiles.of(heap, class)
+    inspector.profiles.check(profile.failure)?
+    // Shark reads all fields of every instance.
+    let _ = heap.values(instance, profile.values_len)?
+    if inspector.anonymous.label(mut heap, class)? is .Some(text) {
+        findings.label(text)?
+    }
+    let rest = profile.inspections
+    while rest != 0 {
+        inspector.run(mut heap, instance, inspector.topics[rest.trailing_zeros()], mut findings)?
+        rest &= rest - 1
+    }
+}
+
+priv fn ObjectInspector.run(mut inspector: ObjectInspector, mut heap: heap.Heap, instance: u32, topic: Topic, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    match topic {
+        .ClassLoader => findings.not_leaking("A ClassLoader is never leaking")?
+        .ActivityThread => findings.not_leaking("ActivityThread is a singleton")?
+        .Application => findings.not_leaking("Application is a singleton")?
+        .InputMethodManager => findings.not_leaking("InputMethodManager is a singleton")?
+        .Thread => inspector.messages.add_thread_name(mut heap, instance, mut findings)?
+        .MainThread => inspector.messages.add_main_thread(mut heap, instance, mut findings)?
+        .MessageQueue => inspector.messages.add_queue(mut heap, instance, mut findings)?
+        .Message => inspector.messages.add_message(mut heap, instance, mut findings)?
+        .View => inspector.views.add_view(mut heap, mut inspector.contexts, instance, mut findings)?
+        .Editor => inspector.views.add_editor(mut heap, mut inspector.contexts, instance, mut findings)?
+        .Activity => inspector.components.add_activity(mut heap, instance, mut findings)?
+        .Service => inspector.components.add_service(mut heap, instance, mut findings)?
+        .ContextFields => {
+            inspector.components.add_context_fields(mut heap, mut inspector.contexts, mut inspector.profiles, instance, mut findings)?
+        }
+        .ContextWrapper => inspector.components.add_wrapper(mut heap, mut inspector.names, mut inspector.contexts, instance, mut findings)?
+        .ApplicationContextManager => inspector.components.add_context_manager(mut heap, instance, mut findings)?
+        .ContextImpl => inspector.components.add_context_impl(mut heap, instance, mut findings)?
+        .Dialog => inspector.windows.add_dialog(mut heap, instance, mut findings)?
+        .ViewRoot => inspector.windows.add_view_root(mut heap, mut inspector.contexts, instance, mut findings)?
+        .Window => inspector.windows.add_window(mut heap, instance, mut findings)?
+        .Toast => inspector.windows.add_toast(mut heap, instance, mut findings)?
+        .Fragment => inspector.fragments.add_fragment(mut heap, instance, mut findings)?
+        .SupportFragment => inspector.fragments.add_support_fragment(mut heap, instance, mut findings)?
+        .AndroidXFragment => inspector.fragments.add_androidx_fragment(mut heap, inspector.lifecycles, instance, mut findings)?
+        .LifecycleRegistry => add_lifecycle_registry(mut heap, inspector.lifecycles, instance, mut findings)?
+        .LoadedApk => inspector.receivers.add_receivers(mut heap, mut inspector.names, instance, mut findings)?
+        .MortarPresenter => inspector.mortar.add_presenter(mut heap, instance, mut findings)?
+        .MortarScope => inspector.mortar.add_scope(mut heap, instance, mut findings)?
+        .Coordinator => inspector.mortar.add_coordinator(mut heap, instance, mut findings)?
+        .Recomposer => inspector.compose.add_recomposer(mut heap, instance, mut findings)?
+        .Composition => inspector.compose.add_composition(mut heap, instance, mut findings)?
+        .Animator => inspector.animators.add_listeners(mut heap, instance, mut findings)?
+        .ObjectAnimator => inspector.animators.add_object_animator(mut heap, instance, mut findings)?
+        .Binder => {
+            let name = inspector.names.of(mut heap, heap.class_of(instance)?)?
+            findings.label(binder_label(name))?
+        }
+    }
+}
+
+priv fn binder_label(name: str) -> str {
+    let text = "$name is a binder stub. Binder stubs will often be retained long after the associated activity or service is destroyed, "
+    text.push("as by design stubs are retained until the other side gets GCed. If $name is not a *static* inner class then ")
+    text.push("that's most likely the root cause of this leak. Make it static. If $name is an Android Framework class, ")
+    text.push("file a ticket here: https://issuetracker.google.com/issues/new?component=192705")
+    text
+}

@@ -1,0 +1,133 @@
+namespace inspect
+
+const LOADED_APK: str = "android.app.LoadedApk"
+
+fn receiver_sample() -> heap.SampleHeap {
+    let sample = context_sample(4)
+    let _ = sample.class("p.Receiver", OBJECT, [])
+    let _ = sample.class("android.util.ArrayMap", OBJECT, [("mArray", REFERENCE)])
+    let _ = sample.class(LOADED_APK, OBJECT, [("mReceivers", REFERENCE)])
+    sample
+}
+
+/// A map of Android, with keys and values in turns.
+fn array_map(mut sample: heap.SampleHeap, entries: Vec<u64>) -> u64 {
+    let array = sample.object_array(OBJECT, entries)
+    sample.instance("android.util.ArrayMap", [("mArray", array)])
+}
+
+test "a package of an app lists its receivers by context" {
+    let sample = receiver_sample()
+    let app = sample.instance("p.App", [])
+    let receiver = sample.instance("p.Receiver", [])
+    let other = sample.instance(OBJECT, [])
+    let inner = array_map(mut sample, [receiver, other, 0, 0])
+    let receivers = array_map(mut sample, [app, inner, 0, 0])
+    let first = sample.instance(LOADED_APK, [("mReceivers", receivers)])
+    let second = sample.instance(LOADED_APK, [("mReceivers", receivers)])
+    let empty = array_map(mut sample, [0, inner])
+    let without = sample.instance(LOADED_APK, [("mReceivers", empty)])
+    let lines: Vec<str> = ["Receivers", "..App@$app", "....Receiver@$receiver"]
+    // Packages can share a map.
+    assert said_in_turn(sample, [first, without, second])? == [lines.clone(), [], lines]
+}
+
+test "contexts and receivers that come again are listed once" {
+    let sample = receiver_sample()
+    let first = sample.instance("p.App", [])
+    let second = sample.instance("p.Main", [])
+    let a = sample.instance("p.Receiver", [])
+    let b = sample.instance("p.Receiver", [])
+    let shared = array_map(mut sample, [a, 0])
+    let other = array_map(mut sample, [a, 0, b, 0])
+    let receivers = array_map(mut sample, [first, shared, second, shared, first, other])
+    let package = sample.instance(LOADED_APK, [("mReceivers", receivers)])
+    provide { std.sys.MemFs } {
+        assert said(sample, package)? == ["Receivers", "..App@$first", "....Receiver@$a", "..Main@$second", "....Receiver@$b"]
+    }
+}
+
+test "a map may end after a receiver or an empty place, but not after a context" {
+    let sample = receiver_sample()
+    let app = sample.instance("p.App", [])
+    let receiver = sample.instance("p.Receiver", [])
+    let inner = array_map(mut sample, [receiver])
+    let ends_empty = array_map(mut sample, [app, inner, 0])
+    let good = sample.instance(LOADED_APK, [("mReceivers", ends_empty)])
+    let ends_early = array_map(mut sample, [app, inner, app])
+    let bad = sample.instance(LOADED_APK, [("mReceivers", ends_early)])
+    provide { std.sys.MemFs } {
+        assert said(sample, good)? == ["Receivers", "..App@$app", "....Receiver@$receiver"]
+    }
+    assert failure(sample, bad)?.contains("an array of pairs")
+}
+
+test "each package lists its own receivers" {
+    let sample = receiver_sample()
+    let app = sample.instance("p.App", [])
+    let main = sample.instance("p.Main", [])
+    let a = sample.instance("p.Receiver", [])
+    let b = sample.instance("p.Receiver", [])
+    let of_app = array_map(mut sample, [a, 0])
+    let of_main = array_map(mut sample, [b, 0])
+    let maps: Vec<Vec<u64>> = [[app, of_app], [main, of_main], [app, of_main]]
+    let packages = [package_with(mut sample, entries) for entries in maps]
+    let expected: Vec<Vec<str>> = [
+        ["Receivers", "..App@$app", "....Receiver@$a"]
+        ["Receivers", "..Main@$main", "....Receiver@$b"]
+        ["Receivers", "..App@$app", "....Receiver@$b"]
+    ]
+
+    // These have more lines than the dump has objects, so what is known of maps is dropped on the way.
+    let many: Vec<u64> = []
+    for _ in 0..20 {
+        many.append_move([sample.instance("p.Receiver", []), 0])
+    }
+    let of_many = array_map(mut sample, many)
+    let ids = packages.clone()
+    for _ in 0..20 {
+        ids.push(package_with(mut sample, [app, of_many]))
+    }
+    ids.append_cloned(packages)
+    let answers = said_in_turn(sample, ids)?
+    assert answers.view_of()[..3].to_vec() == expected
+    assert answers.view_of()[23..].to_vec() == expected
+}
+
+fn package_with(mut sample: heap.SampleHeap, entries: Vec<u64>) -> u64 {
+    let receivers = array_map(mut sample, entries)
+    sample.instance(LOADED_APK, [("mReceivers", receivers)])
+}
+
+test "a context or a receiver without a name fails for every package with it" {
+    let sample = receiver_sample()
+    let nameless = odd_class(mut sample, NO_TEXT, sample.class_id("android.content.Context"), [])
+    let broken = odd_instance(mut sample, nameless, [])
+    let app = sample.instance("p.App", [])
+    let good = array_map(mut sample, [sample.instance("p.Receiver", []), 0])
+    let bad = array_map(mut sample, [sample.instance("p.Receiver", []), 0, broken, 0])
+    let maps: Vec<Vec<u64>> = [[app, bad], [app, good, app, bad], [broken, good]]
+    let packages = [package_with(mut sample, entries) for entries in maps]
+    packages.push(packages[0])
+    for lines in said_in_turn(sample, packages)? {
+        assert lines.len() == 1 && lines[0].contains("has no name")
+    }
+}
+
+test "an error about shared entries names the map at hand" {
+    let sample = receiver_sample()
+    let app = sample.instance("p.App", [])
+    let no_context = sample.object_array(OBJECT, [])
+    let good = array_map(mut sample, [])
+    // A context at the end, one that leads to nothing, and something else in the place of a context.
+    let odd: Vec<Vec<u64>> = [[app], [app, 0], [no_context, good]]
+    for entries in odd {
+        let array = sample.object_array(OBJECT, entries)
+        let maps = [sample.instance("android.util.ArrayMap", [("mArray", array)]) for _ in 0..2]
+        let packages = [sample.instance(LOADED_APK, [("mReceivers", map)]) for map in maps]
+        let answers = said_in_turn(sample, packages)?
+        for i in 0..maps.len() {
+            assert answers[i][0].contains("of object ${heap.hex(maps[i])} is not")
+        }
+    }
+}

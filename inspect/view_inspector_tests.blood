@@ -1,0 +1,159 @@
+namespace inspect
+
+const DECOR_VIEW: str = "com.android.internal.policy.DecorView"
+const EDITOR: str = "android.widget.Editor"
+
+fn view_sample(id_size: u64) -> heap.SampleHeap {
+    let sample = context_sample(id_size)
+    let _ = sample.class(VIEW, OBJECT, [("mParent", REFERENCE), ("mContext", REFERENCE), ("mAttachInfo", REFERENCE), ("mWindowAttachCount", INT), ("mID", INT)])
+    let _ = sample.class(DECOR_VIEW, VIEW, [])
+    let _ = sample.class("p.Label", VIEW, [])
+    let _ = sample.class(EDITOR, OBJECT, [("mTextView", REFERENCE)])
+    sample
+}
+
+test "a view tells whether it hangs in a window" {
+    for id_size in [4u64, 8] {
+        let sample = view_sample(id_size)
+        let context = sample.instance("p.App", [])
+        let info = sample.instance(OBJECT, [])
+        let root = sample.instance(DECOR_VIEW, [("mContext", context), ("mAttachInfo", info), ("mWindowAttachCount", 1)])
+        let attached = sample.instance("p.Label", [("mContext", context), ("mParent", root), ("mAttachInfo", info), ("mWindowAttachCount", 2)])
+        let detached = sample.instance("p.Label", [("mContext", context), ("mParent", root), ("mWindowAttachCount", 1)])
+        let waiting = sample.instance("p.Label", [("mContext", context), ("mParent", root)])
+        let alone = sample.instance("p.Label", [("mContext", context)])
+        provide { std.sys.MemFs } {
+            assert said(sample, attached)? == [
+                "View is part of a window view hierarchy"
+                "View.mAttachInfo is not null (view attached)"
+                "View.mWindowAttachCount = 2"
+                "mContext instance of p.App"
+                "not leaking: View attached"
+            ]
+            assert said(sample, detached)? == [
+                "View is part of a window view hierarchy"
+                "View.mAttachInfo is null (view detached)"
+                "View.mWindowAttachCount = 1"
+                "mContext instance of p.App"
+                "leaking: View detached yet still part of window view hierarchy"
+            ]
+            assert said(sample, alone)? == [
+                "View not part of a window view hierarchy"
+                "View.mAttachInfo is null (view detached)"
+                "View.mWindowAttachCount = 0"
+                "mContext instance of p.App"
+            ]
+            // Never attached to its window, so nothing is wrong yet.
+            assert !said(sample, waiting)?.any { line => line.contains("leaking") }
+            // Shark does not see that this one is the root of a window.
+            assert said(sample, root)?[0] == "View not part of a window view hierarchy"
+        }
+    }
+}
+
+test "a view with a dead activity or a detached root is leaking" {
+    let sample = view_sample(4)
+    let app = sample.instance("p.App", [])
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    let info = sample.instance(OBJECT, [])
+    let of_dead = sample.instance("p.Label", [("mContext", dead)])
+    let root = sample.instance(DECOR_VIEW, [("mContext", app)])
+    let in_disorder = sample.instance("p.Label", [("mContext", app), ("mParent", root), ("mAttachInfo", info), ("mWindowAttachCount", 1)])
+    provide { std.sys.MemFs } {
+        assert said(sample, of_dead)?.contains("leaking: View.mContext references a destroyed activity")
+        assert said(sample, in_disorder)?.contains("leaking: View attached but root view com.android.internal.policy.DecorView detached (attach disorder)")
+    }
+}
+
+test "an editor says what holds for its view" {
+    let sample = view_sample(4)
+    let dead = sample.instance("p.Main", [("mDestroyed", 1)])
+    let view = sample.instance("p.Label", [("mContext", dead)])
+    let of_view = sample.instance(EDITOR, [("mTextView", view)])
+    let of_nothing = sample.instance(EDITOR, [])
+    let of_other = sample.instance(EDITOR, [("mTextView", dead)])
+    provide { std.sys.MemFs } {
+        assert said(sample, of_view)? == [
+            "Editor#mTextView: View not part of a window view hierarchy"
+            "Editor#mTextView: View.mAttachInfo is null (view detached)"
+            "Editor#mTextView: View.mWindowAttachCount = 0"
+            "leaking: Editor#mTextView: View.mContext references a destroyed activity"
+        ]
+        assert said(sample, of_nothing)?.is_empty()
+        assert said(sample, of_other)? == ["mTextView instance of p.Main with mDestroyed = true"]
+    }
+}
+
+test "views whose parents form a loop are refused each time" {
+    let sample = view_sample(4)
+    let context = sample.instance("p.App", [])
+    let start = sample.next_id()
+    let end = sample.instance("p.Label", [("mContext", context), ("mParent", start)])
+    sample.instance_with_id(start, "p.Label", [("mContext", context), ("mParent", end)])
+    let below = sample.instance("p.Label", [("mContext", context), ("mParent", end)])
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let inspector = ObjectInspector.new(mut dump, [])?
+        for id in [below, start, end, below] {
+            let object = dump.index.objects.find(id) ?? hprof.NONE
+            assert (try inspector.inspect(mut dump, object)).is_err()
+        }
+    }
+}
+
+test "a long line of parents is no loop" {
+    let sample = view_sample(4)
+    let context = sample.instance("p.App", [])
+    let view = sample.instance(DECOR_VIEW, [("mContext", context)])
+    for _ in 0..3000 {
+        view = sample.instance("p.Label", [("mContext", context), ("mParent", view)])
+    }
+    provide { std.sys.MemFs } {
+        assert said(sample, view)?[0] == "View is part of a window view hierarchy"
+    }
+}
+
+/// Adds these ids and names of resources the way LeakCanary saves them.
+fn add_names(mut sample: heap.SampleHeap, ids: u64, names: Vec<u64>) {
+    let holder = sample.next_id()
+    let _ = sample.class_with_statics(RESOURCE_NAMES, OBJECT, [("resourceIds", REFERENCE), ("names", REFERENCE)], [("holderField", REFERENCE, holder)])
+    let texts = sample.object_array(OBJECT, names)
+    sample.instance_with_id(holder, RESOURCE_NAMES, [("resourceIds", ids), ("names", texts)])
+}
+
+test "a view has the name of its resource when LeakCanary saved the names" {
+    let sample = view_sample(4)
+    let ids = sample.primitive_array(INT, 4, b"\0\0\0\x05\0\0\0\x07\0\0\0\x07\0\0\0\x09")
+    add_names(mut sample, ids, [sample.string("title"), sample.string("first"), sample.string("second"), sample.string("icon")])
+    let context = sample.instance("p.App", [])
+    // Of names for the same id, Shark takes the one that its search meets first.
+    for (id, line) in [(5u64, "View.mID = R.id.title"), (7, "View.mID = R.id.first"), (9, "View.mID = R.id.icon"), (8, "View.mID = R.id.null")] {
+        let view = sample.instance("p.Label", [("mContext", context), ("mID", id)])
+        provide { std.sys.MemFs } {
+            assert said(sample, view)?.contains(line)
+        }
+    }
+    let without = sample.instance("p.Label", [("mContext", context), ("mID", 0xffff_ffff)])
+    provide { std.sys.MemFs } {
+        assert !said(sample, without)?.any { line => line.contains("mID") }
+    }
+}
+
+test "damaged names of resources are refused for each view" {
+    for (damage, reason) in [("fewer names", "as long as the ids"), ("not a name", "an array of strings"), ("not an id", "an array of ints")] {
+        let sample = view_sample(4)
+        let context = sample.instance("p.App", [])
+        let name = sample.string("title")
+        let floats: u8 = 6
+        let ids = sample.primitive_array(if damage == "not an id" { floats } else { INT }, 2, b"\0\0\0\x05\0\0\0\x07")
+        add_names(mut sample, ids, match damage {
+            "fewer names" => [name]
+            "not a name" => [name, context]
+            _ => [name, name]
+        })
+        let view = sample.instance("p.Label", [("mContext", context), ("mID", 7)])
+        assert failure(sample, view)?.contains(reason)
+    }
+}

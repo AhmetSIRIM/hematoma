@@ -29,6 +29,9 @@ says what is wrong with it.
   needed. The values of static fields are kept in memory.
 - `heap/` reads the objects on top of that index: classes, fields, elements and strings.
 - `leaks/` knows the classes of Android and LeakCanary, and has a table of rules that tell when an object is leaking.
+- `inspect/` tells what a leak report says about an object, such as why it should be gone, and collects facts about
+  the app and the device. No command uses it yet, but `compare/label-probe` prints all of it for the comparison
+  with Shark.
 - The folder above them holds the commands.
 
 A heap dump is untrusted input, so every length in it is checked before it is used.
@@ -40,6 +43,13 @@ A heap dump is untrusted input, so every length in it is checked before it is us
 - A dump where the parents of a class lead back to it is refused. Shark would follow them forever. So is a class
   with thousands of parents, which no real app has.
 
+These hold for `inspect/`:
+
+- For an anonymous class that only implements an interface, Shark asks the Java runtime in which it runs itself, which
+  does not know the classes of the app. hematoma reads the interface from the dump, and says nothing when the dump
+  does not have it.
+- The metadata has no `Stats`, which tell how Shark read the file.
+
 The rest matters only for dumps that no known runtime writes:
 
 - Some broken records are read differently, so one of the two may refuse a dump that the other reads: heap info
@@ -47,6 +57,12 @@ The rest matters only for dumps that no known runtime writes:
   instances or arrays of 2 GiB or more.
 - A dump that names a class but holds none, or that has an instance of a class with the id 0, is read. Shark fails.
 - When two instances share an id, each is judged by its own fields. Shark can read the fields of the first twice.
+- When the parents of a view lead back to it, `inspect/` fails for that view. Shark would follow them forever.
+- `inspect/` fails for an object with more than 64 MiB of different text to print. Text that comes again for the same
+  object does not count. But after 1 GiB of text in a dump that is read and not printed, such as repeats, it fails for
+  all objects that follow. The names of all databases may take 64 MiB.
+- When a class has a name in the dump but no record of its own, Shark can still print that name for an object of the
+  class. `inspect/` fails there.
 - In a desktop dump, a class name that mixes `/` and `.` is not taken for the Android class of that name.
 
 ## License

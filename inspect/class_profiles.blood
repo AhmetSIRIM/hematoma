@@ -1,0 +1,124 @@
+namespace inspect
+
+/// What is decided once for each class.
+@derive(Copy)
+priv struct ClassProfile {
+    /// The bit `i` stands for the inspection `i`.
+    inspections: u64
+    is_context: bool
+    /// Why Shark fails for all instances of the class: it or one of its parents has no name, a field
+    /// without a name, or a parent that is not in the heap dump. An index in `failures` or `NONE`.
+    failure: u32
+    /// The same for a search that looks only at the names of the class and its parents.
+    search_failure: u32
+    /// The class itself or the next parent with a field for references, or `NONE`.
+    with_references: u32
+    /// Bytes that the values of all fields take in an instance.
+    values_len: u64
+}
+
+struct ClassProfiles {
+    names: Vec<heap.Name>
+    topics: Vec<Topic>
+    context: heap.Name
+    activity: heap.Name
+    application: heap.Name
+    service: heap.Name
+    known: Vec<Option<ClassProfile>>
+    failures: Vec<heap.HeapError>
+}
+
+pub fn ClassProfiles.new(mut heap: heap.Heap, inspections: [Inspection]) -> ClassProfiles needs { std.sys.Fs } fails { heap.HeapError } {
+    ClassProfiles {
+        names: [heap.name(inspection.class)? for inspection in inspections]
+        topics: [inspection.topic for inspection in inspections]
+        context: heap.name("android.content.Context")?
+        activity: heap.name(ACTIVITY)?
+        application: heap.name(APPLICATION)?
+        service: heap.name(SERVICE)?
+        known: Vec.filled(heap.index.classes.len(), Option<ClassProfile>.None)
+        failures: []
+    }
+}
+
+pub fn ClassProfiles.of(mut profiles: ClassProfiles, heap: heap.Heap, class: u32) -> ClassProfile {
+    let walked: Vec<u32> = []
+    let next: Option<u32> = .Some(class)
+    let profile = ClassProfile { inspections: 0, is_context: false, failure: hprof.NONE, search_failure: hprof.NONE, with_references: hprof.NONE, values_len: 0 }
+    while next is .Some(current) {
+        if profiles.known[current.to_u64()] is .Some(known) {
+            profile = known
+            break
+        }
+        walked.push(current)
+        next = heap.index.classes.parent(current)
+    }
+    while (try walked.pop()).ok() is .Some(current) {
+        profile = profiles.extended(heap, current, profile)
+        profiles.known[current.to_u64()] = .Some(profile)
+    }
+    profile
+}
+
+/// The profile of a class whose parent has the profile `parent`.
+priv fn ClassProfiles.extended(mut profiles: ClassProfiles, heap: heap.Heap, class: u32, parent: ClassProfile) -> ClassProfile {
+    let fields = heap.index.classes.fields(class)
+    let has_reference = false
+    let has_nameless_field = false
+    for field in fields {
+        has_reference = has_reference || field.value_type is .Reference
+        has_nameless_field = has_nameless_field || field.name == hprof.NONE
+    }
+    let profile = ClassProfile {
+        inspections: parent.inspections
+        is_context: parent.is_context
+        failure: parent.failure
+        search_failure: parent.search_failure
+        with_references: if has_reference { class } else { parent.with_references }
+        values_len: parent.values_len + heap.index.classes.fields_len(class).to_u64()
+    }
+    let id = heap.index.classes.id(class)
+    if heap.index.classes.lacks_parent(class) {
+        profile.search_failure = profiles.add_failure(.NoParent(id))
+        profile.failure = profile.search_failure
+    }
+    if has_nameless_field {
+        profile.failure = profiles.add_failure(.NoName(id))
+    }
+    if heap.index.classes.name(class).is_none() {
+        // Shark does not get past a class without a name.
+        let failure = profiles.add_failure(.NoName(id))
+        return ClassProfile { inspections: 0, is_context: false, failure, search_failure: failure, ..profile }
+    }
+    profile.is_context = parent.is_context || profiles.is_named(heap, class, profiles.context)
+    let is_component = profiles.is_named(heap, class, profiles.activity)
+    is_component = is_component || profiles.is_named(heap, class, profiles.application)
+    is_component = is_component || profiles.is_named(heap, class, profiles.service)
+    for i in 0..profiles.names.len() {
+        let bit = 1u64 << i
+        match profiles.topics[i] {
+            .ContextFields => if has_reference { profile.inspections |= bit }
+            // Activities, applications and services wrap a context too, but have more to say.
+            .ContextWrapper if is_component => profile.inspections &= ~bit
+            _ => if profiles.is_named(heap, class, profiles.names[i]) { profile.inspections |= bit }
+        }
+    }
+    profile
+}
+
+priv fn ClassProfiles.add_failure(mut profiles: ClassProfiles, move why: heap.HeapError) -> u32 {
+    profiles.failures.push(why)
+    profiles.failures.len().to_u32() - 1
+}
+
+/// Fails with the error at this index in `failures`, unless it is `NONE`.
+pub fn ClassProfiles.check(profiles: ClassProfiles, failure: u32) fails { heap.HeapError } {
+    if failure != hprof.NONE {
+        fail profiles.failures[failure.to_u64()].clone()
+    }
+}
+
+/// Whether the class has the name. It must have one.
+priv fn ClassProfiles.is_named(profiles: ClassProfiles, heap: heap.Heap, class: u32, name: heap.Name) -> bool {
+    (try heap.has_name(class, name)).ok() ?? false
+}

@@ -1,7 +1,7 @@
 namespace heap
 
 /// Where the text of a Java string is. Finding it does not read the text, which can be long.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub struct JavaText {
     /// An array of chars or of bytes in UTF-8.
     priv array: Array
@@ -68,6 +68,7 @@ pub fn Heap.text_of(mut heap: Heap, instance: u32) -> Option<JavaText> needs { s
 /// Reads a text the way Shark does. It takes each char alone, so the two halves of a pair of
 /// surrogates become two replacement characters, and it takes bytes as UTF-8 in any case.
 pub fn Heap.read_text(mut heap: Heap, text: JavaText) -> str needs { std.sys.Fs } fails { HeapError } {
+    heap.text_len_read += text.end - text.from
     let bytes = heap.element_bytes(text.array, text.from, text.end)?
     if text.array.element_type is .Byte {
         return decode_utf8(bytes)

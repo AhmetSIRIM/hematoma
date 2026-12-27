@@ -1,0 +1,24 @@
+namespace leaks
+
+test "a wrapper that cannot be followed fails each time" {
+    let sample = android_sample(4)
+    let array = sample.object_array(OBJECT, [])
+    let broken = sample.instance(WRAPPER, [("mBase", array)])
+    let outer = sample.instance(WRAPPER, [("mBase", broken)])
+    let context = sample.instance("p.Main", [])
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let contexts = AndroidContexts.new(mut dump)?
+        for id in [outer, broken, outer, outer] {
+            let wrapper = dump.index.objects.find(id) ?? 0
+            assert contexts.is_wrapper(dump, wrapper)?
+            match try contexts.component(mut dump, wrapper) {
+                .Ok(_) => assert false
+                .Err(why) => assert why == dump.wrong_field(dump.index.objects.find(broken) ?? 0, contexts.base, "a reference to an instance")
+            }
+        }
+        assert !contexts.is_wrapper(dump, dump.index.objects.find(context) ?? 0)?
+    }
+}

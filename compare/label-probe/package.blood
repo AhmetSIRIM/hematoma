@@ -1,0 +1,11 @@
+/// Prints what the inspectors say, for the comparison with Shark.
+Package {
+    name: "label_probe"
+    entry: "label_probe.main"
+    deps: [
+        Dep { name: "heap", caps: [.Fs] }
+        Dep { name: "hprof", caps: [.Fs] }
+        Dep { name: "inspect", caps: [.Fs] }
+        Dep { name: "leaks", caps: [.Fs] }
+    ]
+}

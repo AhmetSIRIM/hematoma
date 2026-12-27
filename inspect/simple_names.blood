@@ -1,0 +1,41 @@
+namespace inspect
+
+/// The names of classes without the packages. Kept because many classes can share one long name.
+struct SimpleNames {
+    /// For the index of a text, the place of its name in `names`.
+    places: Map<u32, u64>
+    /// `None` for a text that Shark cannot read as a name.
+    names: Vec<Option<str>>
+}
+
+pub fn SimpleNames.new() -> SimpleNames {
+    SimpleNames { places: Map.new(), names: [] }
+}
+
+pub fn SimpleNames.of(mut names: SimpleNames, mut dump: heap.Heap, class: u32) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    let place = names.place(mut dump, class)?
+    names.names[place].clone() ?? fail heap.HeapError.NoName(dump.index.classes.id(class))
+}
+
+/// Fails when `of` would.
+pub fn SimpleNames.check(mut names: SimpleNames, mut dump: heap.Heap, class: u32) needs { std.sys.Fs } fails { heap.HeapError } {
+    let place = names.place(mut dump, class)?
+    if names.names[place].is_none() {
+        fail .NoName(dump.index.classes.id(class))
+    }
+}
+
+priv fn SimpleNames.place(mut names: SimpleNames, mut dump: heap.Heap, class: u32) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(text) = dump.index.classes.name(class) else { fail .NoName(dump.index.classes.id(class)) }
+    if names.places.get_cloned(text) is .Some(place) {
+        return place
+    }
+    let name: Option<str> = match try dump.class_name(class) {
+        .Ok(full) => .Some(heap.simple_name(full).clone())
+        .Err(.NoName(_)) => .None
+        .Err(why) => fail why.clone()
+    }
+    names.places.insert(text, names.names.len())
+    names.names.push(move name)
+    names.names.len() - 1
+}

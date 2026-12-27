@@ -1,0 +1,76 @@
+namespace inspect
+
+test "threads are named, and the main one always runs" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+    let _ = sample.class("p.Worker", "java.lang.Thread", [])
+    let main_name = sample.string("main")
+    let other_name = sample.string("io-1")
+    let main = sample.instance("java.lang.Thread", [("name", main_name)])
+    let worker = sample.instance("p.Worker", [("name", other_name)])
+    let nameless = sample.instance("p.Worker", [])
+    provide { std.sys.MemFs } {
+        assert said(sample, main)? == ["Thread name: 'main'", "not leaking: the main thread always runs"]
+        assert said(sample, worker)? == ["Thread name: 'io-1'"]
+        assert said(sample, nameless)? == ["Thread name: 'null'"]
+    }
+}
+
+fn message_sample(quitting_field: str) -> heap.SampleHeap {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+    let _ = sample.class("android.os.Looper", OBJECT, [("mThread", REFERENCE)])
+    let _ = sample.class("android.os.Handler", OBJECT, [("mLooper", REFERENCE)])
+    let _ = sample.class(MESSAGE, OBJECT, [("what", INT), ("when", LONG), ("obj", REFERENCE), ("callback", REFERENCE), ("target", REFERENCE)])
+    let _ = sample.class(MESSAGE_QUEUE, OBJECT, [(quitting_field.clone(), BOOLEAN), ("mMessages", REFERENCE)])
+    sample
+}
+
+test "a queue of messages tells whether it stopped and which thread it belongs to" {
+    for field in ["mQuitting", "mQuiting"] {
+        let sample = message_sample(field)
+        let name = sample.string("io-1")
+        let thread = sample.instance("java.lang.Thread", [("name", name)])
+        let looper = sample.instance("android.os.Looper", [("mThread", thread)])
+        let handler = sample.instance("android.os.Handler", [("mLooper", looper)])
+        let message = sample.instance(MESSAGE, [("target", handler)])
+        let running = sample.instance(MESSAGE_QUEUE, [("mMessages", message)])
+        let stopped = sample.instance(MESSAGE_QUEUE, [(field.clone(), 1)])
+        provide { std.sys.MemFs } {
+            assert said(sample, running)? == ["HandlerThread: \"io-1\"", "not leaking: MessageQueue#$field is false"]
+            assert said(sample, stopped)? == ["leaking: MessageQueue#$field is true"]
+        }
+    }
+}
+
+test "a message says what it carries and when it is due" {
+    let sample = message_sample("mQuitting")
+    let bytes = sample.primitive_array(INT, 0, [])
+    let handler = sample.instance("android.os.Handler", [])
+    let message = sample.instance(MESSAGE, [("what", 0xffff_fffe), ("when", 1500), ("obj", bytes), ("target", handler)])
+    provide { std.sys.MemFs } {
+        let lines = said(sample, message)?
+        assert lines[0] == "Message.what = -2"
+        assert lines[1] == "Message.when = 1500"
+        assert lines[2] == "Message.obj = primitive array @$bytes of int[]"
+        assert lines[3] == "Message.callback = null"
+        assert lines[4] == "Message.target = instance @$handler of android.os.Handler"
+        assert lines.len() == 5
+    }
+}
+
+test "a message knows how long before or after the dump it is due" {
+    let sample = message_sample("mQuitting")
+    let _ = sample.class_with_statics("leakcanary.KeyedWeakReference", OBJECT, [], [("heapDumpUptimeMillis", LONG, 1000)])
+    let late = sample.instance(MESSAGE, [("when", 1500)])
+    let early = sample.instance(MESSAGE, [("when", 400)])
+    let now = sample.instance(MESSAGE, [("when", 1000)])
+    // The distance is the lowest number, which has no opposite.
+    let extreme = sample.instance(MESSAGE, [("when", 0x8000_0000_0000_03e8)])
+    provide { std.sys.MemFs } {
+        assert said(sample, late)?[1] == "Message.when = 1500 (500 ms after heap dump)"
+        assert said(sample, early)?[1] == "Message.when = 400 (600 ms before heap dump)"
+        assert said(sample, now)?[1] == "Message.when = 1000 (0 ms before heap dump)"
+        assert said(sample, extreme)?[1] == "Message.when = -9223372036854774808 (-9223372036854775808 ms before heap dump)"
+    }
+}

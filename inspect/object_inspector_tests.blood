@@ -1,0 +1,423 @@
+namespace inspect
+
+test "classes, class loaders and the input method manager are never leaking" {
+    let sample = heap.SampleHeap.new(4)
+    let class = sample.class("java.lang.ClassLoader", OBJECT, [])
+    let _ = sample.class("p.Loader", "java.lang.ClassLoader", [])
+    let _ = sample.class("android.view.inputmethod.InputMethodManager", OBJECT, [])
+    let loader = sample.instance("p.Loader", [])
+    let manager = sample.instance("android.view.inputmethod.InputMethodManager", [])
+    provide { std.sys.MemFs } {
+        assert said(sample, class)? == ["not leaking: a class is never leaking"]
+        assert said(sample, loader)? == ["not leaking: A ClassLoader is never leaking"]
+        assert said(sample, manager)? == ["not leaking: InputMethodManager is a singleton"]
+    }
+}
+
+test "nothing is said about other objects" {
+    let sample = heap.SampleHeap.new(8)
+    let plain = sample.instance(OBJECT, [])
+    let text = sample.string("a")
+    let array = sample.object_array(OBJECT, [plain])
+    let bytes = sample.primitive_array(INT, 0, [])
+    provide { std.sys.MemFs } {
+        for id in [plain, text, array, bytes] {
+            assert said(sample, id)?.is_empty()
+        }
+    }
+}
+
+test "a stub of a binder comes with an explanation" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("android.os.Binder", OBJECT, [])
+    let _ = sample.class("p.Sync$$Stub", "android.os.Binder", [])
+    let stub = sample.instance("p.Sync$$Stub", [])
+    provide { std.sys.MemFs } {
+        let lines = said(sample, stub)?
+        assert lines.len() == 1
+        assert lines[0].starts_with("Sync$$Stub is a binder stub. Binder stubs will often be retained long after")
+    }
+}
+
+test "LeakCanary's references say why and for how long an object was watched" {
+    for id_size in [4u64, 8] {
+        let sample = heap.SampleHeap.new(id_size)
+        let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+        let _ = sample.class_with_statics("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [
+            ("key", REFERENCE), ("description", REFERENCE), ("watchUptimeMillis", LONG), ("retainedUptimeMillis", LONG)
+        ], [("heapDumpUptimeMillis", LONG, 9000)])
+        let watched = sample.object_array(OBJECT, [])
+        let key = sample.string("k-1")
+        let why = sample.string("p.Main was destroyed")
+        let nothing = sample.string("")
+        let _ = sample.instance("leakcanary.KeyedWeakReference", [
+            ("referent", watched), ("key", key), ("description", why), ("watchUptimeMillis", 1000), ("retainedUptimeMillis", 6000)
+        ])
+        let _ = sample.instance("leakcanary.KeyedWeakReference", [
+            ("referent", watched), ("key", key), ("description", nothing), ("watchUptimeMillis", 2000), ("retainedUptimeMillis", 0xffff_ffff_ffff_ffff)
+        ])
+        provide { std.sys.MemFs } {
+            assert said(sample, watched)? == [
+                "key = k-1"
+                "watchDurationMillis = 8000"
+                "retainedDurationMillis = 3000"
+                "watchDurationMillis = 7000"
+                "retainedDurationMillis = -1"
+                "leaking: ObjectWatcher was watching this because p.Main was destroyed"
+                "leaking: ObjectWatcher was watching this"
+            ]
+        }
+    }
+}
+
+test "each key of LeakCanary's references is listed once" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [("key", REFERENCE), ("description", REFERENCE)])
+    let watched = sample.instance(OBJECT, [])
+    let first = sample.string("k-1")
+    let second = sample.string("k-2")
+    for key in [first, second, first] {
+        let _ = sample.instance("leakcanary.KeyedWeakReference", [("referent", watched), ("key", key), ("description", key)])
+    }
+    provide { std.sys.MemFs } {
+        assert said(sample, watched)? == [
+            "key = k-1"
+            "key = k-2"
+            "leaking: ObjectWatcher was watching this because k-1"
+            "leaking: ObjectWatcher was watching this because k-2"
+        ]
+    }
+}
+
+test "an anonymous class is named after what it extends or implements" {
+    let sample = heap.SampleHeap.new(8)
+    let none = sample.object_array(OBJECT, [])
+    let table = "$$class$$ifTable"
+    let parent = sample.class_with_statics("p.Parent", OBJECT, [], [(table.clone(), REFERENCE, none)])
+    let of_child = sample.object_array(OBJECT, [parent, 0])
+    let child = sample.class_with_statics("p.Child", OBJECT, [], [(table.clone(), REFERENCE, of_child)])
+    let other = sample.class_with_statics("p.Other", OBJECT, [], [(table.clone(), REFERENCE, none)])
+    let both = sample.object_array(OBJECT, [parent, 0, child, 0])
+    // As for a class that names the child first and then the other one.
+    let three = sample.object_array(OBJECT, [parent, 0, child, 0, other, 0])
+    let _ = sample.class("p.Main$$1", "p.Parent", [])
+    let _ = sample.class("p.Main$$2", OBJECT, [])
+    let _ = sample.class_with_statics("p.Main$$3", OBJECT, [], [(table.clone(), REFERENCE, both)])
+    let _ = sample.class_with_statics("p.Main$$4", OBJECT, [], [(table.clone(), REFERENCE, none)])
+    let _ = sample.class_with_statics("p.Main$$5", OBJECT, [], [(table.clone(), REFERENCE, three)])
+    let _ = sample.class("p.Main$$Inner", "p.Parent", [])
+    let expected: Vec<(str, Vec<str>)> = [
+        ("p.Main$$1", ["Anonymous subclass of p.Parent"])
+        // This heap dump does not tell which interface it is.
+        ("p.Main$$2", [])
+        ("p.Main$$3", ["Anonymous class implementing p.Child"])
+        ("p.Main$$4", ["Anonymous subclass of java.lang.Object"])
+        ("p.Main$$5", ["Anonymous class implementing p.Child"])
+        ("p.Main$$Inner", [])
+    ]
+    let objects = [sample.instance(class, []) for (class, _) in expected]
+    let answers = said_in_turn(sample, objects)?
+    for i in 0..expected.len() {
+        assert answers[i] == expected[i].1
+    }
+}
+
+test "only a name that ends with a dollar sign and digits is anonymous" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("p.Parent", OBJECT, [])
+    let objects: Vec<u64> = []
+    let expected: Vec<Vec<str>> = []
+    for (name, is_anonymous) in [("a$$1", true), ("A$$$$22", true), ("$$1", false), ("A$$", false), ("A$$1a", false), ("A1", false), ("12", false), ("p\n$$1", false)] {
+        let _ = sample.class(name, "p.Parent", [])
+        objects.push(sample.instance(name, []))
+        expected.push(if is_anonymous { ["Anonymous subclass of p.Parent"] } else { [] })
+    }
+    assert said_in_turn(sample, objects)? == expected
+}
+
+test "a damaged table of interfaces says nothing" {
+    let sample = heap.SampleHeap.new(4)
+    let other = sample.instance(OBJECT, [])
+    let good = sample.class("p.Interface", OBJECT, [])
+    let nameless = sample.next_id()
+    sample.dump.open_segment(0x1c)
+    sample.dump.plain_class(nameless, 0)
+    sample.dump.close_segment()
+    let odd = sample.object_array(OBJECT, [other, 0])
+    let with_nameless = sample.object_array(OBJECT, [nameless, 0, good, 0])
+    let field = "$$class$$ifTable"
+    for (class, field_type, table) in [("p.Main$$1", REFERENCE, odd), ("p.Main$$2", REFERENCE, other), ("p.Main$$3", INT, 7u64), ("p.Main$$4", REFERENCE, with_nameless)] {
+        let _ = sample.class_with_statics(class, OBJECT, [], [(field.clone(), field_type, table)])
+        let object = sample.instance(class, [])
+        provide { std.sys.MemFs } {
+            assert said(sample, object)?.is_empty()
+        }
+    }
+}
+
+test "an interface without a usable table counts as one without parents" {
+    let sample = heap.SampleHeap.new(4)
+    let table = "$$class$$ifTable"
+    let other = sample.instance(OBJECT, [])
+    let odd = sample.object_array(OBJECT, [other, 0])
+    let without = sample.class("p.Without", OBJECT, [])
+    let damaged = sample.class_with_statics("p.Damaged", OBJECT, [], [(table.clone(), REFERENCE, odd)])
+    let objects: Vec<u64> = []
+    for (class, interface) in [("p.Main$$1", without), ("p.Main$$2", damaged)] {
+        let interfaces = sample.object_array(OBJECT, [interface, 0])
+        let _ = sample.class_with_statics(class, OBJECT, [], [(table.clone(), REFERENCE, interfaces)])
+        objects.push(sample.instance(class, []))
+    }
+    assert said_in_turn(sample, objects)? == [["Anonymous class implementing p.Without"], ["Anonymous class implementing p.Damaged"]]
+}
+
+test "a static field without a name hides the table of interfaces" {
+    let sample = heap.SampleHeap.new(4)
+    let interface = sample.class("p.Interface", OBJECT, [])
+    let interfaces = sample.object_array(OBJECT, [interface, 0])
+    let table = sample.text("$$class$$ifTable")
+    let object = sample.class_id(OBJECT)
+    for (first, lines) in [(sample.text("size"), 1u64), (NO_TEXT, 0)] {
+        let class = sample.next_id()
+        sample.dump.class_name(class, sample.text("p.Main$$1"))
+        sample.dump.open_segment(0x1c)
+        sample.dump.class_start(class, object, 8)
+        sample.dump.bytes.push_u16_be(2)
+        for (name, value) in [(first, 0u64), (table, interfaces)] {
+            sample.dump.id(name)
+            sample.dump.bytes.push_byte(REFERENCE)
+            sample.dump.id(value)
+        }
+        sample.dump.bytes.push_u16_be(0)
+        sample.dump.close_segment()
+        let instance = odd_instance(mut sample, class, [])
+        provide { std.sys.MemFs } {
+            assert said(sample, instance)?.len() == lines
+        }
+    }
+}
+
+test "a class name that cannot be read fails each time" {
+    // Only a desktop dump writes arrays this way, and no type has the letter Q.
+    let sample = heap.SampleHeap { dump: hprof.SampleDump.with_format("JAVA PROFILE 1.0.2", 4), texts: [], classes: [], last_id: 0x1000 }
+    let _ = sample.class(OBJECT, "", [])
+    let _ = sample.class("[Q", OBJECT, [])
+    let odd = sample.instance("[Q", [])
+    let context = sample.instance(OBJECT, [])
+    let _ = sample.class("android.util.ArrayMap", OBJECT, [("mArray", REFERENCE)])
+    let _ = sample.class(LOADED_APK, OBJECT, [("mReceivers", REFERENCE)])
+    let receivers = array_map(mut sample, [odd, 0])
+    let package = package_with(mut sample, [context, receivers])
+    for lines in said_in_turn(sample, [odd, package, odd, package])? {
+        assert lines.len() == 1 && lines[0].contains("has no name")
+    }
+}
+
+test "a class with a gap above it fails for its instances only" {
+    let sample = heap.SampleHeap.new(4)
+    let name = sample.text("p.Lost")
+    let class = sample.next_id()
+    sample.dump.class_name(class, name)
+    sample.dump.open_segment(0x1c)
+    sample.dump.plain_class(class, 0x9990)
+    let lost = sample.next_id()
+    sample.dump.instance(lost, class, [])
+    sample.dump.close_segment()
+    provide { std.sys.MemFs } {
+        assert said(sample, class)? == ["not leaking: a class is never leaking"]
+    }
+    assert failure(sample, lost)?.contains("the parent of class")
+}
+
+test "a class or a field without a name fails for its instances" {
+    let sample = heap.SampleHeap.new(4)
+    let object = sample.class_id(OBJECT)
+    let nameless = odd_class(mut sample, NO_TEXT, object, [])
+    let of_nameless = odd_class(mut sample, sample.text("p.Child"), nameless, [])
+    let with_field = odd_class(mut sample, sample.text("p.Odd"), object, [NO_TEXT])
+    let of_with_field = odd_class(mut sample, sample.text("p.OddChild"), with_field, [])
+    let instances = [
+        odd_instance(mut sample, nameless, []), odd_instance(mut sample, of_nameless, [])
+        odd_instance(mut sample, with_field, [0]), odd_instance(mut sample, of_with_field, [0])
+    ]
+    // Each error names its own class.
+    let ids = [heap.hex(id) for id in [nameless, nameless, with_field, with_field]]
+    let answers = said_in_turn(sample, instances)?
+    for i in 0..ids.len() {
+        assert answers[i] == ["class ${ids[i]} or one of its fields has no name"]
+    }
+}
+
+test "a field fails when Shark cannot tell whether it leads to a context" {
+    let sample = context_sample(4)
+    let object = sample.class_id(OBJECT)
+    let wrapper = sample.class_id(WRAPPER)
+    let _ = sample.class("p.Holder", OBJECT, [("held", REFERENCE)])
+    let nameless = odd_class(mut sample, NO_TEXT, wrapper, [])
+    for (class, value_count, reason) in [
+        (odd_class(mut sample, sample.text("p.Lost"), 0x9990, []), 0u64, "the parent of class")
+        (odd_class(mut sample, sample.text("p.OfNameless"), nameless, []), 1, "has no name")
+        // The names of the classes are enough, and this is no context.
+        (odd_class(mut sample, sample.text("p.Odd"), object, [NO_TEXT]), 1, "")
+    ] {
+        let held = odd_instance(mut sample, class, Vec.filled(value_count, 0u64))
+        let holder = sample.instance("p.Holder", [("held", held)])
+        let why = failure(sample, holder)?
+        assert why.contains(reason) && why.is_empty() == reason.is_empty()
+    }
+}
+
+test "an instance with fewer bytes than its fields need fails" {
+    let sample = heap.SampleHeap.new(4)
+    let class = sample.class("p.Main", OBJECT, [("size", INT)])
+    let short = odd_instance(mut sample, class, [])
+    let exact = odd_instance(mut sample, class, [7])
+    assert failure(sample, short)?.contains("shorter")
+    assert failure(sample, exact)?.is_empty()
+}
+
+test "more text about one object than fits in memory is refused" {
+    let findings = FindingsDraft.new(0x1230, MAX_UNPRINTED_LEN)
+    let text = "x".repeat(MAX_TEXT_LEN / 2)
+    findings.label("a$text")?
+    let refused = (try findings.leaking("b$text")).is_err()
+    assert refused
+}
+
+test "more text is refused at the end when nothing refused it before" {
+    let findings = FindingsDraft.new(0x1230, MAX_UNPRINTED_LEN)
+    // The second one ends just before the next search for repeats.
+    findings.label("a".repeat(MAX_TEXT_LEN / 64 * 44))?
+    findings.label("b".repeat(MAX_TEXT_LEN / 64 * 21))?
+    assert (try (move findings).finish()).is_err()
+}
+
+test "more text is refused when it hides behind a repeat" {
+    let findings = FindingsDraft.new(0x1230, MAX_UNPRINTED_LEN)
+    let text = "x".repeat(MAX_TEXT_LEN / 2)
+    findings.label("a$text")?
+    findings.label("a$text")?
+    assert (try findings.label("b$text")).is_err()
+}
+
+test "a text that comes again does not count against the limit" {
+    let findings = FindingsDraft.new(0x1230, MAX_UNPRINTED_LEN)
+    let text = "x".repeat(MAX_TEXT_LEN / 4)
+    for _ in 0..9 {
+        findings.label(text.clone())?
+        findings.leaking(text.clone())?
+        findings.not_leaking(text.clone())?
+    }
+    let found = (move findings).finish()?
+    assert (found.labels.len(), found.leaking_reasons.len(), found.not_leaking_reasons.len()) == (1, 1, 1)
+}
+
+test "a text that comes twice is listed once" {
+    let findings = FindingsDraft.new(1, MAX_UNPRINTED_LEN)
+    for text in ["b", "a", "b", "c", "a"] {
+        findings.label(text.clone())?
+        findings.leaking(text.clone())?
+        findings.not_leaking(text.clone())?
+    }
+    let found = (move findings).finish()?
+    assert found.labels == ["b", "a", "c"]
+    assert found.leaking_reasons == ["b", "a", "c"]
+    assert found.not_leaking_reasons == ["b", "a", "c"]
+}
+
+test "repeats may take only so much work" {
+    let text = "x".repeat(MIN_SEARCH_LEN)
+    // Two repeats fit, and the third one is found while texts are added.
+    for (count, is_refused) in [(3u64, false), (4, true)] {
+        let findings = FindingsDraft.new(1, 2 * MIN_SEARCH_LEN)
+        let outcome = try add_copies(mut findings, text, count)
+        assert outcome.is_err() == is_refused
+        assert findings.repeats_left == 0
+    }
+}
+
+fn add_copies(mut findings: FindingsDraft, text: str, count: u64) fails { heap.HeapError } {
+    for _ in 0..count {
+        findings.label(text.clone())?
+    }
+    findings.drop_repeats()?
+}
+
+test "all objects of a dump share the work for repeats" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [("key", REFERENCE), ("description", REFERENCE)])
+    let objects = [sample.instance(OBJECT, []), sample.instance(OBJECT, []), sample.instance(OBJECT, [])]
+    for object in objects {
+        for _ in 0..2 {
+            // Two strings, so that only their texts are the same.
+            let key = sample.string("0123456789")
+            let _ = sample.instance("leakcanary.KeyedWeakReference", [("referent", object), ("key", key), ("description", key)])
+        }
+    }
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let references = leaks.read_keyed_references(mut dump)?
+        let inspector = ObjectInspector.new(mut dump, move references)?
+        let text_len = "key = 0123456789ObjectWatcher was watching this because 0123456789".len()
+        inspector.unprinted_left = 2 * text_len
+        let answers = [(try inspector.inspect(mut dump, dump.index.objects.find(id) ?? hprof.NONE)).is_ok() for id in objects]
+        assert answers == [true, true, false]
+    }
+}
+
+test "texts about objects that fail count as work too" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [("key", REFERENCE), ("description", REFERENCE)])
+    // Without its name, a thread fails after the texts about the references.
+    let _ = sample.class("java.lang.Thread", OBJECT, [])
+    let key = sample.string("0123456789")
+    let objects: Vec<u64> = []
+    for _ in 0..3 {
+        let thread = sample.instance("java.lang.Thread", [])
+        let _ = sample.instance("leakcanary.KeyedWeakReference", [("referent", thread), ("key", key), ("description", key)])
+        objects.push(thread)
+    }
+    let text_len = "key = 0123456789ObjectWatcher was watching this because 0123456789".len()
+    assert reasons_with(sample, objects, 2 * text_len)? == ["no field", "no field", "too much text"]
+    // Once it is used up, nothing more is read, also not for an object without any text.
+    objects.push(key)
+    assert reasons_with(sample, objects, text_len)? == ["no field", "too much text", "too much text", "too much text"]
+}
+
+test "a text that is read just before an error counts as work" {
+    let sample = heap.SampleHeap { dump: hprof.SampleDump.with_format("JAVA PROFILE 1.0.2", 4), texts: [], classes: [], last_id: 0x1000 }
+    let object = sample.class(OBJECT, "", [])
+    let context = sample.class("android.content.Context", OBJECT, [])
+    // Shark reads the name of the field and then fails for the one of the class.
+    let odd = odd_class(mut sample, sample.text("[Q"), context, [])
+    let held = odd_instance(mut sample, odd, [])
+    let holder = odd_class(mut sample, sample.text("p.Holder"), object, [sample.text("0123456789")])
+    let objects = [odd_instance(mut sample, holder, [held]), odd_instance(mut sample, holder, [held])]
+    let names_len = "p.Holder0123456789[Q".len()
+    assert reasons_with(sample, objects, names_len + 1)? == ["no name", "no name"]
+    assert reasons_with(sample, objects, names_len)? == ["no name", "too much text"]
+}
+
+/// Why an inspector that may read so much text in vain fails for these objects in turn.
+fn reasons_with(sample: heap.SampleHeap, ids: [u64], unprinted_left: u64) -> Vec<str> fails { std.sys.IoError, heap.HeapError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let references = leaks.read_keyed_references(mut dump)?
+        let inspector = ObjectInspector.new(mut dump, move references)?
+        inspector.unprinted_left = unprinted_left
+        [match try inspector.inspect(mut dump, dump.index.objects.find(id) ?? hprof.NONE) {
+            .Ok(_) => ""
+            .Err(.NoField { .. }) => "no field"
+            .Err(.NoName(_)) => "no name"
+            .Err(.TooMuchText(_)) => "too much text"
+            .Err(why) => "$why"
+        } for id in ids]
+    }
+}

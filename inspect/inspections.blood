@@ -1,0 +1,86 @@
+namespace inspect
+
+/// What to say about the instances of a class and of the classes that extend it.
+priv struct Inspection {
+    class: str
+    topic: Topic
+}
+
+@derive(Copy, Eq)
+priv enum Topic {
+    ClassLoader
+    Thread
+    View
+    Editor
+    Activity
+    Service
+    ContextFields
+    ContextWrapper
+    ApplicationContextManager
+    ContextImpl
+    Dialog
+    ActivityThread
+    Application
+    InputMethodManager
+    Fragment
+    SupportFragment
+    AndroidXFragment
+    MessageQueue
+    LoadedApk
+    MortarPresenter
+    MortarScope
+    Coordinator
+    MainThread
+    ViewRoot
+    Window
+    Message
+    Toast
+    Recomposer
+    Composition
+    Animator
+    ObjectAnimator
+    LifecycleRegistry
+    Binder
+}
+
+/// The inspections in the order in which Shark makes them. Those that hold for every object, and the
+/// one for anonymous classes, are not here.
+priv fn inspections() -> Vec<Inspection> {
+    [
+        Inspection { class: "java.lang.ClassLoader", topic: .ClassLoader }
+        Inspection { class: "java.lang.Thread", topic: .Thread }
+        Inspection { class: "android.view.View", topic: .View }
+        Inspection { class: "android.widget.Editor", topic: .Editor }
+        Inspection { class: ACTIVITY, topic: .Activity }
+        Inspection { class: SERVICE, topic: .Service }
+        // For all classes that have a field with a reference.
+        Inspection { class: "", topic: .ContextFields }
+        Inspection { class: "android.content.ContextWrapper", topic: .ContextWrapper }
+        // No Android version has this class, but Shark looks for it.
+        Inspection { class: "android.app.ApplicationContextManager", topic: .ApplicationContextManager }
+        Inspection { class: "android.app.ContextImpl", topic: .ContextImpl }
+        Inspection { class: "android.app.Dialog", topic: .Dialog }
+        Inspection { class: "android.app.ActivityThread", topic: .ActivityThread }
+        Inspection { class: APPLICATION, topic: .Application }
+        Inspection { class: "android.view.inputmethod.InputMethodManager", topic: .InputMethodManager }
+        Inspection { class: "android.app.Fragment", topic: .Fragment }
+        Inspection { class: "android.support.v4.app.Fragment", topic: .SupportFragment }
+        Inspection { class: "androidx.fragment.app.Fragment", topic: .AndroidXFragment }
+        Inspection { class: "android.os.MessageQueue", topic: .MessageQueue }
+        Inspection { class: "android.app.LoadedApk", topic: .LoadedApk }
+        Inspection { class: "mortar.Presenter", topic: .MortarPresenter }
+        Inspection { class: "mortar.MortarScope", topic: .MortarScope }
+        Inspection { class: "com.squareup.coordinators.Coordinator", topic: .Coordinator }
+        Inspection { class: "java.lang.Thread", topic: .MainThread }
+        Inspection { class: "android.view.ViewRootImpl", topic: .ViewRoot }
+        Inspection { class: "android.view.Window", topic: .Window }
+        Inspection { class: "android.os.Message", topic: .Message }
+        Inspection { class: "android.widget.Toast", topic: .Toast }
+        Inspection { class: "androidx.compose.runtime.Recomposer", topic: .Recomposer }
+        Inspection { class: "androidx.compose.runtime.CompositionImpl", topic: .Composition }
+        Inspection { class: "android.animation.Animator", topic: .Animator }
+        Inspection { class: "android.animation.ObjectAnimator", topic: .ObjectAnimator }
+        Inspection { class: "androidx.lifecycle.LifecycleRegistry", topic: .LifecycleRegistry }
+        Inspection { class: "android.os.Binder", topic: .Binder }
+    ]
+}

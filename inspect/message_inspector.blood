@@ -1,0 +1,86 @@
+namespace inspect
+
+const MESSAGE: str = "android.os.Message"
+const MESSAGE_QUEUE: str = "android.os.MessageQueue"
+
+/// Inspects threads and the messages that wait for them.
+@derive(Copy)
+struct MessageInspector {
+    thread_name: heap.FieldKey
+    queue_quitting: heap.FieldKey
+    /// The misspelled name of the field in old Android versions.
+    queue_quiting: heap.FieldKey
+    queue_head: heap.FieldKey
+    handler_looper: heap.FieldKey
+    looper_thread: heap.FieldKey
+    what: heap.FieldKey
+    due: heap.FieldKey
+    content: heap.FieldKey
+    callback: heap.FieldKey
+    target: heap.FieldKey
+    dump_uptime: Option<i64>
+}
+
+pub fn MessageInspector.new(mut heap: heap.Heap) -> MessageInspector needs { std.sys.Fs } fails { heap.HeapError } {
+    MessageInspector {
+        thread_name: heap.key("java.lang.Thread", "name")?
+        queue_quitting: heap.key(MESSAGE_QUEUE, "mQuitting")?
+        queue_quiting: heap.key(MESSAGE_QUEUE, "mQuiting")?
+        queue_head: heap.key(MESSAGE_QUEUE, "mMessages")?
+        handler_looper: heap.key("android.os.Handler", "mLooper")?
+        looper_thread: heap.key("android.os.Looper", "mThread")?
+        what: heap.key(MESSAGE, "what")?
+        due: heap.key(MESSAGE, "when")?
+        content: heap.key(MESSAGE, "obj")?
+        callback: heap.key(MESSAGE, "callback")?
+        target: heap.key(MESSAGE, "target")?
+        dump_uptime: leaks.dump_uptime_millis(mut heap)?
+    }
+}
+
+pub fn MessageInspector.add_thread_name(messages: MessageInspector, mut heap: heap.Heap, thread: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    findings.label("Thread name: '${heap.string(heap.need(thread, messages.thread_name)?)? ?? "null"}'")?
+}
+
+pub fn MessageInspector.add_main_thread(messages: MessageInspector, mut heap: heap.Heap, thread: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    if heap.text(heap.need(thread, messages.thread_name)?)? is .Some(name) && heap.is_text(name, "main")? {
+        findings.not_leaking("the main thread always runs")?
+    }
+}
+
+pub fn MessageInspector.add_queue(messages: MessageInspector, mut heap: heap.Heap, queue: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let is_current = heap.get(queue, messages.queue_quitting)?.is_some()
+    let name = if is_current { "mQuitting" } else { "mQuiting" }
+    if heap.need_bool(queue, if is_current { messages.queue_quitting } else { messages.queue_quiting })? {
+        findings.leaking("MessageQueue#$name is true")?
+    } else {
+        findings.not_leaking("MessageQueue#$name is false")?
+    }
+    // The queue does not know its thread, but the first message in it leads there.
+    let .Some(head) = heap.target_instance(heap.need(queue, messages.queue_head)?)? else { return }
+    let .Some(handler) = heap.target_instance(heap.need(head, messages.target)?)? else { return }
+    let .Some(looper) = heap.target_instance(heap.need(handler, messages.handler_looper)?)? else { return }
+    let thread = heap.need_instance(looper, messages.looper_thread)?
+    findings.label("HandlerThread: \"${heap.string(heap.need(thread, messages.thread_name)?)? ?? "null"}\"")?
+}
+
+pub fn MessageInspector.add_message(messages: MessageInspector, mut heap: heap.Heap, message: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
+    let what = heap.need(message, messages.what)?.as_int()
+    findings.label(if what is .Some(number) { "Message.what = $number" } else { "Message.what = null" })?
+    let due = heap.need_long(message, messages.due)?
+    if messages.dump_uptime is .Some(now) {
+        let wait = due.wrapping_sub(now)
+        // Like in Java, the lowest number stays negative.
+        let distance = if wait < 0 { 0i64.wrapping_sub(wait) } else { wait }
+        findings.label("Message.when = $due ($distance ms ${if wait > 0 { "after" } else { "before" }} heap dump)")?
+    } else {
+        findings.label("Message.when = $due")?
+    }
+    findings.label("Message.obj = ${target_text(mut heap, message, messages.content)?}")?
+    findings.label("Message.callback = ${target_text(mut heap, message, messages.callback)?}")?
+    findings.label("Message.target = ${target_text(mut heap, message, messages.target)?}")?
+}
+
+priv fn target_text(mut heap: heap.Heap, instance: u32, key: heap.FieldKey) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    if heap.target(heap.need(instance, key)?)? is .Some(object) { heap.object_text(object)? } else { "null" }
+}
