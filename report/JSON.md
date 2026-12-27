@@ -82,6 +82,6 @@ A bitmap is large when it has over 10% more pixels than the largest display. Wit
 `formatVersion` goes up when a field is removed or renamed, or when its meaning changes. It stays the same for a new field
 and for a new value of a `kind`, a `type` or a `status`, so a program must accept fields and values that it does not know.
 
-`labels`, `statusReason` and the `description` of a root or library leak are texts for people. Their wording can change
-at any time, so a program should use the other fields. Names in labels and reasons,
-and nowhere else, have codes such as `\u001b` in place of control characters.
+`labels`, `statusReason` and the `description` of a root or library leak are texts for people. Their wording can
+change at any time, so a program should use the other fields. Names in labels and reasons, and nowhere else, have
+codes such as `\u001b` in place of control characters and of characters that change the direction of a text.
