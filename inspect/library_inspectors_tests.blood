@@ -250,3 +250,30 @@ test "the class name of listeners is read from the file once" {
         }
     }
 }
+
+test "a listener behind the end of a list is not looked at" {
+    // Only a desktop dump writes arrays this way, and no type has the letter Q.
+    let sample = heap.SampleHeap { dump: hprof.SampleDump.with_format("JAVA PROFILE 1.0.2", 4), texts: [], classes: [], last_id: 0x1000 }
+    let _ = sample.class(OBJECT, "", [])
+    let _ = sample.class("java/util/ArrayList", OBJECT, [("elementData", REFERENCE), ("size", INT)])
+    let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+    let _ = sample.class("[Q", OBJECT, [])
+    let elements = sample.object_array(OBJECT, [sample.primitive_array(INT, 0, []), sample.instance("[Q", [])])
+    let animators: Vec<u64> = []
+    for size in [1u64, 2, 1] {
+        let list = sample.instance("java/util/ArrayList", [("elementData", elements), ("size", size)])
+        animators.push(sample.instance("android.animation.Animator", [("mListeners", list)]))
+    }
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let inspector = ObjectInspector.new(mut dump, [])?
+        assert inspector.lines_about(mut dump, animators[0])? == ["mListeners[0] = int[]"]
+        // Only the name of the class of animators was read.
+        assert dump.text_len_read == "android.animation.Animator".len()
+        // A longer list goes on from there.
+        assert (try inspector.lines_about(mut dump, animators[1])).is_err()
+        assert inspector.lines_about(mut dump, animators[2])? == ["mListeners[0] = int[]"]
+    }
+}

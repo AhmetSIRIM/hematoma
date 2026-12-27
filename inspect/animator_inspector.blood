@@ -28,10 +28,13 @@ struct AnimatorInspector {
 
 /// What was found in the array of a list.
 priv struct ListElements {
-    /// The listeners before the broken one, in ascending order of their places.
+    /// The listeners in the places that were looked at, up to the broken one, in ascending order.
     listeners: Vec<Listener>
-    /// The first listener that cannot be printed.
+    /// The first of them that cannot be printed.
     broken: Option<BrokenListener>
+    /// How many places were looked at. No more than the longest list so far uses, because the rest of
+    /// the array can hold anything.
+    seen: u64
 }
 
 @derive(Copy)
@@ -107,7 +110,7 @@ pub fn AnimatorInspector.add_listeners(mut animators: AnimatorInspector, mut hea
         return
     }
     let .Some(array) = heap.array(object)? else { return }
-    let known = animators.elements(mut heap, object, array)?
+    let known = animators.elements(mut heap, object, array, size)?
     if animators.known_elements[known].broken is .Some(broken) && broken.place.to_u64() < size {
         fail broken.why.clone()
     }
@@ -124,34 +127,34 @@ pub fn AnimatorInspector.add_listeners(mut animators: AnimatorInspector, mut hea
     }
 }
 
-/// The place of an array of a list in `known_elements`.
-priv fn AnimatorInspector.elements(mut animators: AnimatorInspector, mut heap: heap.Heap, object: u32, array: heap.Array) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
-    if animators.elements_of.get_cloned(object) is .Some(known) {
-        return known
+/// The index in `known_elements` of the array of a list, after a look at its first `size` places.
+priv fn AnimatorInspector.elements(mut animators: AnimatorInspector, mut heap: heap.Heap, object: u32, array: heap.Array, size: u64) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
+    let known = if animators.elements_of.get_cloned(object) is .Some(known) {
+        known
+    } else {
+        animators.elements_of.insert(object, animators.known_elements.len())
+        animators.known_elements.push(ListElements { listeners: [], broken: .None, seen: 0 })
+        animators.known_elements.len() - 1
     }
-    let elements = ListElements { listeners: [], broken: .None }
-    for i in 0..array.len {
+    let end = std.num.min(size, array.len)
+    while animators.known_elements[known].seen < end && animators.known_elements[known].broken.is_none() {
+        let i = animators.known_elements[known].seen
+        animators.known_elements[known].seen += 1
         let element = heap.element(array, i)?
         if element.as_id().is_none() {
             continue
         }
         let place = i.to_u32()
         match try animators.name(mut heap, element) {
-            .Ok(name) => elements.listeners.push(Listener { place, name })
-            .Err(why) => {
-                elements.broken = .Some(BrokenListener { place, why: why.clone() })
-                break
-            }
+            .Ok(name) => animators.known_elements[known].listeners.push(Listener { place, name })
+            .Err(why) => animators.known_elements[known].broken = .Some(BrokenListener { place, why: why.clone() })
         }
     }
-    let known = animators.known_elements.len()
-    animators.elements_of.insert(object, known)
-    animators.known_elements.push(move elements)
     known
 }
 
-/// The index in `names` of the class name of a listener. Reads each name once, because one jump in
-/// the file for each listener would take long.
+/// The index in `names` of the class name of a listener. Keeps each name that was read,
+/// because one jump in the file for each listener would take long. A name that fails is not kept.
 priv fn AnimatorInspector.name(mut animators: AnimatorInspector, mut heap: heap.Heap, element: heap.Value) -> u32 needs { std.sys.Fs } fails { heap.HeapError } {
     let .Some(listener) = heap.target(element)? else { fail .NoObject(element.bits) }
     let class = if heap.index.objects.element_type(listener) is .Some(of) {
