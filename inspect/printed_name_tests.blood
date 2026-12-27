@@ -1,0 +1,43 @@
+namespace inspect
+
+test "a name in a label or a reason stays on one line" {
+    let sample = view_sample(4)
+    let odd = "p.A\n====\tB"
+    let shown = "p.A\\u000a====\\u0009B"
+    let _ = sample.class(odd, OBJECT, [("f\ng", REFERENCE)])
+    let _ = sample.class("p.Main$$1", odd, [])
+    let _ = sample.class("p.Odd\nWrapper", WRAPPER, [])
+    let _ = sample.class("p.Odd\nActivity", ACTIVITY, [])
+    let _ = sample.class("p.Odd\nView", VIEW, [])
+    let interface = sample.class("p.Odd\nInterface", OBJECT, [])
+    let table = sample.object_array(OBJECT, [interface, 0])
+    let _ = sample.class_with_statics("p.Main$$2", OBJECT, [], [("$$class$$ifTable", REFERENCE, table)])
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE)])
+    let _ = sample.class(MESSAGE, OBJECT, [("what", INT), ("when", LONG), ("obj", REFERENCE), ("callback", REFERENCE), ("target", REFERENCE)])
+    let _ = sample.class(ARRAY_LIST, OBJECT, [("elementData", REFERENCE), ("size", INT)])
+    let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+
+    let object = sample.instance(odd, [])
+    let activity = sample.instance("p.Odd\nActivity", [])
+    let around = sample.instance("p.Odd\nWrapper", [("mBase", activity)])
+    let info = sample.instance(OBJECT, [])
+    // Its parent is no view, so it is the root view of a window.
+    let root = sample.instance("p.Odd\nView", [("mContext", activity), ("mParent", info)])
+    let list = sample.instance(ARRAY_LIST, [("elementData", sample.object_array(OBJECT, [object])), ("size", 1)])
+    let cases: Vec<(u64, str)> = [
+        (sample.instance("p.Main$$1", []), "Anonymous subclass of $shown")
+        (sample.instance("p.Main$$2", []), "Anonymous class implementing p.Odd\\u000aInterface")
+        (sample.instance(odd, [("f\ng", around)]), "f\\u000ag instance of p.Odd\\u000aWrapper, wrapping activity p.Odd\\u000aActivity with mDestroyed = false")
+        (around, "Odd\\u000aWrapper wraps an Activity with Activity.mDestroyed false")
+        (sample.instance(CONTEXT_IMPL, [("mOuterContext", activity)]), "not leaking: ContextImpl.mOuterContext is an instance of p.Odd\\u000aActivity with Activity.mDestroyed false")
+        (sample.instance("p.Label", [("mContext", activity), ("mParent", root), ("mAttachInfo", info), ("mWindowAttachCount", 1)]), "leaking: View attached but root view p.Odd\\u000aView detached (attach disorder)")
+        (sample.instance("java.lang.Thread", [("name", sample.string("io\n1"))]), "Thread name: 'io\\u000a1'")
+        (sample.instance(MESSAGE, [("obj", object)]), "Message.obj = instance @$object of $shown")
+        (sample.instance("android.animation.Animator", [("mListeners", list)]), "mListeners[0] = $shown")
+    ]
+    provide { std.sys.MemFs } {
+        for (id, line) in cases {
+            assert said(sample, id)?.contains(line)
+        }
+    }
+}

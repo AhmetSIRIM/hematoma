@@ -59,7 +59,7 @@ pub fn ViewInspector.add_view(mut views: ViewInspector, mut heap: heap.Heap, mut
         if is_detached {
             findings.leaking("View detached yet still part of window view hierarchy")?
         } else if has_parent_view && heap.need(root, views.attach_info)?.is_null() {
-            findings.leaking("View attached but root view ${heap.class_name_of(root)?} detached (attach disorder)")?
+            findings.leaking("View attached but root view ${printed_name(heap.class_name_of(root)?)} detached (attach disorder)")?
         } else {
             findings.not_leaking("View attached")?
         }

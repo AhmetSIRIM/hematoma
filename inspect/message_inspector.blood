@@ -39,7 +39,7 @@ pub fn MessageInspector.new(mut heap: heap.Heap) -> MessageInspector needs { std
 }
 
 pub fn MessageInspector.add_thread_name(messages: MessageInspector, mut heap: heap.Heap, thread: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
-    findings.label("Thread name: '${heap.string(heap.need(thread, messages.thread_name)?)? ?? "null"}'")?
+    findings.label("Thread name: '${thread_name(mut heap, thread, messages.thread_name)?}'")?
 }
 
 pub fn MessageInspector.add_main_thread(messages: MessageInspector, mut heap: heap.Heap, thread: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
@@ -61,7 +61,7 @@ pub fn MessageInspector.add_queue(messages: MessageInspector, mut heap: heap.Hea
     let .Some(handler) = heap.target_instance(heap.need(head, messages.target)?)? else { return }
     let .Some(looper) = heap.target_instance(heap.need(handler, messages.handler_looper)?)? else { return }
     let thread = heap.need_instance(looper, messages.looper_thread)?
-    findings.label("HandlerThread: \"${heap.string(heap.need(thread, messages.thread_name)?)? ?? "null"}\"")?
+    findings.label("HandlerThread: \"${thread_name(mut heap, thread, messages.thread_name)?}\"")?
 }
 
 pub fn MessageInspector.add_message(messages: MessageInspector, mut heap: heap.Heap, message: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
@@ -81,6 +81,10 @@ pub fn MessageInspector.add_message(messages: MessageInspector, mut heap: heap.H
     findings.label("Message.target = ${target_text(mut heap, message, messages.target)?}")?
 }
 
+priv fn thread_name(mut heap: heap.Heap, thread: u32, key: heap.FieldKey) -> str needs { std.sys.Fs } fails { heap.HeapError } {
+    printed_name(heap.string(heap.need(thread, key)?)? ?? "null")
+}
+
 priv fn target_text(mut heap: heap.Heap, instance: u32, key: heap.FieldKey) -> str needs { std.sys.Fs } fails { heap.HeapError } {
-    if heap.target(heap.need(instance, key)?)? is .Some(object) { heap.object_text(object)? } else { "null" }
+    if heap.target(heap.need(instance, key)?)? is .Some(object) { printed_name(heap.object_text(object)?) } else { "null" }
 }

@@ -201,3 +201,30 @@ test "an unreachable object without a reason of its own says what it is" {
         assert text.contains("\"statusReason\":\"This is a leaking object\"")
     }
 }
+
+test "a name cannot look like lines of the report" {
+    let fake = "p.X instance\n====\n0 UNREACHABLE OBJECTS\t"
+    let sample = app_sample()
+    let _ = sample.class("java.lang.Thread", OBJECT, [("name", REFERENCE), ("next", REFERENCE)])
+    let _ = sample.class(fake, ACTIVITY, [("a\nb", REFERENCE)])
+    let _ = sample.class("p.Y$$1", fake, [])
+    // One object for each place where a name can stand: held, on the way, and not held.
+    let _ = sample.instance(fake, [("mDestroyed", 1)])
+    let end = sample.instance("p.Y$$1", [("mDestroyed", 1)])
+    let node = chain(mut sample, ["watched"], end)
+    let odd = sample.instance(fake, [("a\nb", node)])
+    paths.hold(mut sample, sample.instance("java.lang.Thread", [("name", sample.string("io\n====")), ("next", odd)]))
+    let text = text_of(sample, false)?
+    assert !text.contains("\n====\n") && !text.contains("\t") && text.split("UNREACHABLE OBJECTS\n").len() == 2
+    assert text.contains("\n│    Thread name: 'io\\u000a===='\n")
+    assert text.contains(".a\\u000ab\n")
+    assert text.contains("Anonymous subclass of p.X instance\\u000a====\\u000a0 UNREACHABLE OBJECTS\\u0009\n")
+}
+
+test "a text of the app keeps its lines" {
+    let sample = app_sample()
+    let end = activity(mut sample, true, 0)
+    watch(mut sample, end, "one\n\ttwo", true)
+    paths.hold(mut sample, end)
+    assert text_of(sample, false)?.contains("because one\n\ttwo and Activity#mDestroyed is true)\n")
+}

@@ -1,0 +1,7 @@
+namespace inspect
+
+/// A name from the heap dump as a label or a reason shows it. Names never have more than one line in
+/// real apps, and one that does could look like other lines of the report.
+pub fn printed_name(name: str) -> str {
+    heap.printable_line(name)
+}

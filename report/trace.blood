@@ -86,7 +86,7 @@ pub fn Analysis.reason(analysis: Analysis, trace: Trace, place: u64) -> str {
         .Unknown => ""
     }
     let by = trace.decided_by[place].to_u64()
-    let deciding = analysis.pool.simple_name(analysis.steps[trace.steps[by].to_u64()].notes.class_name)
+    let deciding = heap.printable_line(analysis.pool.simple_name(analysis.steps[trace.steps[by].to_u64()].notes.class_name))
     if place + 1 < trace.in_use {
         return match notes.status() {
             .NotLeaking => "$deciding↓ is not leaking and $own"

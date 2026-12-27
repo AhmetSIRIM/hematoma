@@ -167,7 +167,7 @@ priv fn AnimatorInspector.name(mut animators: AnimatorInspector, mut heap: heap.
     if animators.name_of.get_cloned(class) is .Some(known) {
         return known
     }
-    let name = heap.class_name_of(listener)?
+    let name = printed_name(heap.class_name_of(listener)?)
     let index = animators.names.len().to_u32()
     animators.name_of.insert(class, index)
     animators.names.push(name)
@@ -197,12 +197,12 @@ priv fn AnimatorInspector.array_of(animators: AnimatorInspector, mut heap: heap.
 }
 
 pub fn AnimatorInspector.add_object_animator(animators: AnimatorInspector, mut heap: heap.Heap, animator: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
-    findings.label("mPropertyName = ${text_or_null(mut heap, animator, animators.property_name)?}")?
+    findings.label("mPropertyName = ${printed_name(text_or_null(mut heap, animator, animators.property_name)?)}")?
     if heap.target_instance(heap.need(animator, animators.property)?)? is .Some(property) {
-        findings.label("mProperty.mName = ${text_or_null(mut heap, property, animators.name_of_property)?}")?
+        findings.label("mProperty.mName = ${printed_name(text_or_null(mut heap, property, animators.name_of_property)?)}")?
         let type_name = "null"
         if heap.target(heap.need(property, animators.type_of_property)?)? is .Some(class) && heap.index.objects.kind(class) is .Class {
-            type_name = heap.class_name_of(class)?
+            type_name = printed_name(heap.class_name_of(class)?)
         }
         findings.label("mProperty.mType = $type_name")?
     } else {
