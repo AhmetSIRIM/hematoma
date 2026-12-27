@@ -21,15 +21,41 @@ struct AnimatorInspector {
     /// array between many animators.
     elements_of: Map<u32, u64>
     known_elements: Vec<ListElements>
+    /// For a class of listeners, the index in `names`.
+    name_of: Map<ListenerClass, u32>
+    names: Vec<str>
 }
 
 /// What was found in the array of a list.
 priv struct ListElements {
-    /// The places that are not null, in ascending order.
-    used: Vec<u32>
-    /// The first of these places that cannot be printed, as far as anyone asked.
-    broken_place: u32
-    why_broken: Option<heap.HeapError>
+    /// The listeners in the places that were looked at, up to the broken one, in ascending order.
+    listeners: Vec<Listener>
+    /// The first of them that cannot be printed.
+    broken: Option<BrokenListener>
+    /// How many places were looked at. No more than the longest list so far uses, because the rest of
+    /// the array can hold anything.
+    seen: u64
+}
+
+@derive(Copy)
+priv struct Listener {
+    /// The place in the array.
+    place: u32
+    /// The index of its class name in `names`.
+    name: u32
+}
+
+priv struct BrokenListener {
+    place: u32
+    why: heap.HeapError
+}
+
+/// What the class name of a listener depends on.
+@derive(Copy, Eq, Hash)
+priv enum ListenerClass {
+    /// The index of the name.
+    Named { text: u32 }
+    ArrayOf { element: hprof.ValueType }
 }
 
 /// How this Android version keeps the elements of an `ArrayList`.
@@ -54,6 +80,8 @@ pub fn AnimatorInspector.new(mut heap: heap.Heap) -> AnimatorInspector needs { s
         list_layout: find_list_layout(mut heap)?
         elements_of: Map.new()
         known_elements: []
+        name_of: Map.new()
+        names: []
     }
 }
 
@@ -82,51 +110,68 @@ pub fn AnimatorInspector.add_listeners(mut animators: AnimatorInspector, mut hea
         return
     }
     let .Some(array) = heap.array(object)? else { return }
-    let known = animators.elements(mut heap, object, array)?
-    if animators.known_elements[known].why_broken is .Some(why) && animators.known_elements[known].broken_place.to_u64() < size {
-        fail why.clone()
+    let known = animators.elements(mut heap, object, array, size)?
+    if animators.known_elements[known].broken is .Some(broken) && broken.place.to_u64() < size {
+        fail broken.why.clone()
     }
     let has_listener = false
-    for place in animators.known_elements[known].used {
-        if place.to_u64() >= size {
+    for listener in animators.known_elements[known].listeners {
+        if listener.place.to_u64() >= size {
             break
         }
         has_listener = true
-        match try listener_name(mut heap, array, place) {
-            .Ok(name) => findings.label("mListeners[$place] = $name")?
-            .Err(why) => {
-                animators.known_elements[known].broken_place = place
-                animators.known_elements[known].why_broken = .Some(why.clone())
-                fail why.clone()
-            }
-        }
+        findings.label("mListeners[${listener.place}] = ${animators.names[listener.name.to_u64()]}")?
     }
     if !has_listener {
         findings.label("mListeners is empty")?
     }
 }
 
-priv fn listener_name(mut heap: heap.Heap, array: heap.Array, place: u32) -> str needs { std.sys.Fs } fails { heap.HeapError } {
-    let element = heap.element(array, place.to_u64())?
-    let .Some(listener) = heap.target(element)? else { fail .NoObject(element.bits) }
-    heap.class_name_of(listener)?
-}
-
-/// The place of an array of a list in `known_elements`.
-priv fn AnimatorInspector.elements(mut animators: AnimatorInspector, mut heap: heap.Heap, object: u32, array: heap.Array) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
-    if animators.elements_of.get_cloned(object) is .Some(known) {
-        return known
+/// The index in `known_elements` of the array of a list, after a look at its first `size` places.
+priv fn AnimatorInspector.elements(mut animators: AnimatorInspector, mut heap: heap.Heap, object: u32, array: heap.Array, size: u64) -> u64 needs { std.sys.Fs } fails { heap.HeapError } {
+    let known = if animators.elements_of.get_cloned(object) is .Some(known) {
+        known
+    } else {
+        animators.elements_of.insert(object, animators.known_elements.len())
+        animators.known_elements.push(ListElements { listeners: [], broken: .None, seen: 0 })
+        animators.known_elements.len() - 1
     }
-    let used: Vec<u32> = []
-    for i in 0..array.len {
-        if heap.element(array, i)?.as_id().is_some() {
-            used.push(i.to_u32())
+    let end = std.num.min(size, array.len)
+    while animators.known_elements[known].seen < end && animators.known_elements[known].broken.is_none() {
+        let i = animators.known_elements[known].seen
+        let element = heap.element(array, i)?
+        animators.known_elements[known].seen += 1
+        if element.as_id().is_none() {
+            continue
+        }
+        let place = i.to_u32()
+        match try animators.name(mut heap, element) {
+            .Ok(name) => animators.known_elements[known].listeners.push(Listener { place, name })
+            .Err(why) => animators.known_elements[known].broken = .Some(BrokenListener { place, why: why.clone() })
         }
     }
-    let known = animators.known_elements.len()
-    animators.elements_of.insert(object, known)
-    animators.known_elements.push(ListElements { used, broken_place: 0, why_broken: .None })
     known
+}
+
+/// The index in `names` of the class name of a listener. Keeps each name that was read,
+/// because one jump in the file for each listener would take long. A name that fails is not kept.
+priv fn AnimatorInspector.name(mut animators: AnimatorInspector, mut heap: heap.Heap, element: heap.Value) -> u32 needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(listener) = heap.target(element)? else { fail .NoObject(element.bits) }
+    let class = if heap.index.objects.element_type(listener) is .Some(of) {
+        ListenerClass.ArrayOf(of)
+    } else {
+        let of = heap.class_of(listener)?
+        let .Some(text) = heap.index.classes.name(of) else { fail .NoName(heap.index.classes.id(of)) }
+        ListenerClass.Named(text)
+    }
+    if animators.name_of.get_cloned(class) is .Some(known) {
+        return known
+    }
+    let name = heap.class_name_of(listener)?
+    let index = animators.names.len().to_u32()
+    animators.name_of.insert(class, index)
+    animators.names.push(name)
+    index
 }
 
 /// The array of a list and how many elements of it are in use. Like in Shark, `None` for a class
