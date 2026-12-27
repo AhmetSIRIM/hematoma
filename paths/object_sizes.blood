@@ -5,7 +5,7 @@ pub struct ObjectSizes {
     string_class: Vec<u32>
     string_value: heap.FieldKey
     wrapper_arrays: WrapperArrays
-    /// The whole size of each class, string and array of wrapped values that was asked for. Many
+    /// The whole size of each class, string and array of objects that was asked for. Many
     /// objects can share one that takes long to work out.
     known: Map<u32, u32>
     cleaners: CleanerFields
