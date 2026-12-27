@@ -16,8 +16,19 @@ test "a name in a label or a reason stays on one line" {
     let _ = sample.class(MESSAGE, OBJECT, [("what", INT), ("when", LONG), ("obj", REFERENCE), ("callback", REFERENCE), ("target", REFERENCE)])
     let _ = sample.class(ARRAY_LIST, OBJECT, [("elementData", REFERENCE), ("size", INT)])
     let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+    let _ = sample.class("java.lang.Enum", OBJECT, [("name", REFERENCE)])
+    let _ = sample.class("androidx.lifecycle.LifecycleRegistry", OBJECT, [("mState", REFERENCE)])
+    let _ = sample.class(ANDROIDX_FRAGMENT, OBJECT, [("mLifecycleRegistry", REFERENCE), ("mTag", REFERENCE)])
+    let _ = sample.class("mortar.MortarScope", OBJECT, [("dead", BOOLEAN), ("name", REFERENCE)])
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [("key", REFERENCE), ("description", REFERENCE)])
+    let ids = sample.primitive_array(INT, 1, b"\0\0\0\x05")
+    add_names(mut sample, ids, [sample.string("ti\ntle")])
 
     let object = sample.instance(odd, [])
+    let _ = sample.instance("leakcanary.KeyedWeakReference", [("referent", object), ("key", sample.string("k\n1")), ("description", sample.string(""))])
+    let state = sample.instance("java.lang.Enum", [("name", sample.string("RE\nSUMED"))])
+    let registry = sample.instance("androidx.lifecycle.LifecycleRegistry", [("mState", state)])
     let activity = sample.instance("p.Odd\nActivity", [])
     let around = sample.instance("p.Odd\nWrapper", [("mBase", activity)])
     let info = sample.instance(OBJECT, [])
@@ -34,10 +45,35 @@ test "a name in a label or a reason stays on one line" {
         (sample.instance("java.lang.Thread", [("name", sample.string("io\n1"))]), "Thread name: 'io\\u000a1'")
         (sample.instance(MESSAGE, [("obj", object)]), "Message.obj = instance @$object of $shown")
         (sample.instance("android.animation.Animator", [("mListeners", list)]), "mListeners[0] = $shown")
+        (sample.instance("p.Label", [("mContext", activity), ("mID", 5)]), "View.mID = R.id.ti\\u000atle")
+        (sample.instance(ANDROIDX_FRAGMENT, [("mLifecycleRegistry", registry)]), "not leaking: Fragment.mLifecycleRegistry.state is RE\\u000aSUMED")
+        (registry, "not leaking: state is RE\\u000aSUMED")
+        (sample.instance("mortar.MortarScope", [("name", sample.string("lo\ngin"))]), "not leaking: mortar.MortarScope.dead is false for scope lo\\u000agin")
+        (sample.instance("mortar.MortarScope", [("dead", 1), ("name", sample.string("lo\ngin"))]), "leaking: mortar.MortarScope.dead is true for scope lo\\u000agin")
+        (object, "key = k\\u000a1")
     ]
     provide { std.sys.MemFs } {
         for (id, line) in cases {
             assert said(sample, id)?.contains(line)
         }
+    }
+}
+
+test "a tag, a title and a description keep their lines" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class(FRAGMENT, OBJECT, [("mFragmentManager", REFERENCE), ("mTag", REFERENCE)])
+    let _ = sample.class("android.view.WindowManager$$LayoutParams", OBJECT, [("mTitle", REFERENCE), ("type", INT)])
+    let _ = sample.class("android.view.ViewRootImpl", OBJECT, [("mView", REFERENCE), ("mWindowAttributes", REFERENCE)])
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("leakcanary.KeyedWeakReference", "java.lang.ref.Reference", [("key", REFERENCE), ("description", REFERENCE)])
+    let text = sample.string("one\n\ttwo")
+    let fragment = sample.instance(FRAGMENT, [("mTag", text)])
+    let layout = sample.instance("android.view.WindowManager$$LayoutParams", [("mTitle", text)])
+    let root = sample.instance("android.view.ViewRootImpl", [("mWindowAttributes", layout)])
+    let _ = sample.instance("leakcanary.KeyedWeakReference", [("referent", fragment), ("key", sample.string("k")), ("description", text)])
+    provide { std.sys.MemFs } {
+        assert said(sample, fragment)?.contains("Fragment.mTag=one\n\ttwo")
+        assert said(sample, fragment)?.contains("leaking: ObjectWatcher was watching this because one\n\ttwo")
+        assert said(sample, root)?.contains("mWindowAttributes.mTitle = \"one\n\ttwo\"")
     }
 }

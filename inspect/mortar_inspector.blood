@@ -25,7 +25,7 @@ pub fn MortarInspector.add_presenter(mortar: MortarInspector, mut heap: heap.Hea
 
 pub fn MortarInspector.add_scope(mortar: MortarInspector, mut heap: heap.Heap, scope: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     let is_dead = heap.need_bool(scope, mortar.scope_dead)?
-    let name = heap.string(heap.need(scope, mortar.scope_name)?)? ?? "null"
+    let name = printed_name(heap.string(heap.need(scope, mortar.scope_name)?)? ?? "null")
     if is_dead {
         findings.leaking("mortar.MortarScope.dead is true for scope $name")?
     } else {

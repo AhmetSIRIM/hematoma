@@ -108,7 +108,7 @@ priv fn ObjectInspector.add_watch(inspector: ObjectInspector, mut heap: heap.Hea
             findings.leaking(if description.is_empty() { watched } else { "$watched because $description" })?
         }
         if keys.insert(inspector.references[i].key) {
-            findings.label("key = ${heap.read_text(inspector.references[i].key)?}")?
+            findings.label("key = ${printed_name(heap.read_text(inspector.references[i].key)?)}")?
         }
         if inspector.references[i].watched_millis is .Some(millis) {
             findings.label("watchDurationMillis = $millis")?

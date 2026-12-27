@@ -39,7 +39,7 @@ pub fn FragmentInspector.add_support_fragment(fragments: FragmentInspector, mut 
 pub fn FragmentInspector.add_androidx_fragment(fragments: FragmentInspector, mut heap: heap.Heap, lifecycles: leaks.LifecycleStates, fragment: u32, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
     if heap.target_instance(heap.need(fragment, fragments.lifecycle)?)? is .Some(registry) {
         let state = lifecycles.name_of(mut heap, registry)?
-        let text = "Fragment.mLifecycleRegistry.state is ${heap.read_text(state)?}"
+        let text = "Fragment.mLifecycleRegistry.state is ${printed_name(heap.read_text(state)?)}"
         if heap.is_text(state, "DESTROYED")? {
             findings.leaking(text)?
         } else {
@@ -72,6 +72,6 @@ priv fn add_lifecycle_registry(mut heap: heap.Heap, lifecycles: leaks.LifecycleS
         // No reason: a fragment without a view keeps the destroyed registry of the view.
         findings.label("state = DESTROYED")?
     } else {
-        findings.not_leaking("state is ${heap.read_text(state)?}")?
+        findings.not_leaking("state is ${printed_name(heap.read_text(state)?)}")?
     }
 }

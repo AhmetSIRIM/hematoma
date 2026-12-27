@@ -106,10 +106,12 @@ A heap dump is untrusted input, so every length in it is checked before it is us
 These hold for the report of `analyze`:
 
 - It has no statistics of the run, no times and no path of the file, only the name of the file.
-- Control characters from the heap dump, and characters that change the direction of a text, are shown as codes such as
-  `\u001b`. They could otherwise change what a terminal shows. Line breaks and tabs stay, as in Shark, but only in texts
-  of the app such as a tag, a title or a description. In a name, for example of a class, a field or a thread, they are
-  codes too, because such a name could look like another part of the report. `leaking` shows codes for all of them.
+- Control characters from the heap dump, and characters that change the direction of a text, are shown as codes such
+  as `\u001b`. They could otherwise change what a terminal shows. Line breaks and tabs stay, as in Shark, only in
+  three texts that an app can write as it likes: the tag of a fragment, the title of a window, and the description of
+  an object that LeakCanary watches. In all other texts from the heap dump, such as the name of a class, a field or a
+  thread, they are codes too, because they could look like another part of the report. `leaking` shows codes for all
+  of them.
 - Sizes always have a dot, as in `211.0 kB`. In Shark this depends on the language of the computer.
 - When `inspect/` or `paths/` fails for one object, there is no report at all.
 - A report of more than 4 GiB is refused, and so is one with more than 256 MiB of different texts.
