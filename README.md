@@ -141,6 +141,18 @@ The rest matters only for dumps that no known runtime writes:
   size of the file, and real dumps stay far below it.
 - In a desktop dump, a class name that mixes `/` and `.` is not taken for the Android class of that name.
 
+## Comparing and measuring
+
+Both tools run in the root of the repository. They need Go, Blood, Java 17 and macOS or Linux, and `compare/fetch.sh`
+downloads the sample heap dumps and Shark.
+
+```sh
+compare/fetch.sh && go run ./cmd/compare         # checks that hematoma and Shark print the same
+compare/fetch.sh 2.14 && go run ./cmd/measure    # prints a table of time and memory against Shark
+```
+
+`cmd/measure` wants a quiet machine and a committed tree, and takes `-h` for its options.
+
 ## License
 
 MIT, see `LICENSE`. The rules that tell when an object is leaking, the table of known references and the texts of the

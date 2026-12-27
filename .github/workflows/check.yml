@@ -30,7 +30,7 @@ jobs:
   compare:
     name: Compare with Shark
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,4 +46,6 @@ jobs:
           path: ~/.cache/hematoma
           key: compare-${{ hashFiles('compare/SHA256SUMS') }}
       - run: compare/fetch.sh
-      - run: compare/run.sh
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go run ./cmd/compare

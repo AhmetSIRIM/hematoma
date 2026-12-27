@@ -1,131 +1,104 @@
-import com.sun.management.HotSpotDiagnosticMXBean;
 import java.io.IOException;
-import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedList;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
-import java.util.Random;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import javax.tools.ToolProvider;
 
 /**
- * Builds a heap of about the given size and dumps the JVM it runs in, and no other, to an hprof file.
+ * Writes a heap dump of about the given size that has one memory leak, as Shark and hematoma see it.
  *
- * <p>Usage: java -Xmx4g compare/JvmDump.java MEGABYTES FILE.hprof
+ * <p>Compiles the example app in compare/jvm-dump, starts it in a JVM of its own, and the app dumps
+ * that JVM and no other. The app gets no environment variables and neutral folders.
+ *
+ * <p>A dump still holds data of this machine, such as the path of the JDK: do not publish one.
+ *
+ * <p>Usage, from the repository root: java compare/JvmDump.java MEGABYTES FILE.hprof
  */
 public class JvmDump {
 
-  private static final long SEED = 42;
-  private static final int THREADS = 16;
+  private static final Path SOURCES = Path.of("compare", "jvm-dump");
+  private static final String DUMP = "app.hprof";
 
-  /** The number of bundles that adds about one megabyte to the dump file. */
-  private static final int BUNDLES_PER_MEGABYTE = 175;
-
-  /** Everything reachable from here ends up in the dump. */
-  private static final List<Bundle> BUNDLES = new ArrayList<>();
-
-  private static final Map<String, Node> NODES_BY_NAME = new HashMap<>();
-  private static final ArrayDeque<Node> RECENT = new ArrayDeque<>();
-
-  enum Color { RED, GREEN, BLUE }
-
-  static final class Node {
-    final String name;
-    final Color color;
-    Node parent;
-    Node sibling;
-    final long weight;
-
-    Node(String name, Color color, long weight) {
-      this.name = name;
-      this.color = color;
-      this.weight = weight;
-    }
-  }
-
-  static final class Bundle {
-    final Map<Integer, String> labels = new HashMap<>();
-    final LinkedList<Node> chain = new LinkedList<>();
-    final List<Object> mixed = new ArrayList<>();
-    final Object[] table = new Object[32];
-    int[] ints;
-    long[] longs;
-    char[] chars;
-    double[] doubles;
-    byte[] bytes;
-  }
+  // Both guarded by the class, so that a stop never deletes the folder while it is still written to
+  // or moved from, and never misses an app that is starting.
+  private static Process app;
+  private static boolean stopped;
 
   public static void main(String[] args) throws IOException, InterruptedException {
     if (args.length != 2) {
-      System.err.println("usage: JvmDump MEGABYTES FILE.hprof");
+      System.err.println("usage: java compare/JvmDump.java MEGABYTES FILE.hprof");
       System.exit(2);
     }
-    int megabytes = Integer.parseInt(args[0]);
-    Random random = new Random(SEED);
-    for (int i = 0; i < megabytes * BUNDLES_PER_MEGABYTE; i++) {
-      BUNDLES.add(bundle(i, random));
-    }
-    startThreads();
     Path file = Path.of(args[1]).toAbsolutePath();
-    ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class)
-        .dumpHeap(file.toString(), true);
-    System.out.println(file);
+    // Not java.io.tmpdir, whose path can tell who runs this.
+    Path folder = Files.createTempDirectory(Path.of("/tmp"), "jvm-dump");
+    // Runs however this JVM ends, short of being killed: the folder can hold a large dump.
+    Runtime.getRuntime().addShutdownHook(new Thread(() -> stopAndDelete(folder)));
+    int exitCode = compileAndStart(folder, args[0]);
+    if (exitCode == 0) {
+      exitCode = app.waitFor();
+    }
+    if (exitCode == 0) {
+      move(folder.resolve(DUMP), file);
+    }
+    System.exit(exitCode);
   }
 
-  private static Bundle bundle(int index, Random random) {
-    Bundle bundle = new Bundle();
-    Node previous = null;
-    for (int i = 0; i < 12; i++) {
-      Node node = new Node("node-" + index + "-" + i, Color.values()[random.nextInt(3)],
-          random.nextLong());
-      node.parent = previous;
-      if (previous != null) {
-        previous.sibling = node;
-      }
-      previous = node;
-      bundle.chain.add(node);
-      bundle.labels.put(i, "label " + random.nextInt(1_000_000));
-      bundle.table[random.nextInt(bundle.table.length)] = node;
+  /** Starts the app, which writes DUMP into the folder. Returns what failed, or 0. */
+  private static synchronized int compileAndStart(Path folder, String megabytes) throws IOException {
+    if (stopped) {
+      return 1;
     }
-    bundle.mixed.add(random.nextInt());
-    bundle.mixed.add(random.nextDouble());
-    bundle.mixed.add(new Object[] {previous, bundle.labels.get(0), null});
-    bundle.mixed.add(new StringBuilder("unicode é ü ").append(index));
-    bundle.ints = random.ints(8 + random.nextInt(64)).toArray();
-    bundle.longs = random.longs(4 + random.nextInt(16)).toArray();
-    bundle.chars = Long.toString(random.nextLong(), 36).toCharArray();
-    bundle.doubles = random.doubles(random.nextInt(16)).toArray();
-    bundle.bytes = new byte[64 + random.nextInt(512)];
-    random.nextBytes(bundle.bytes);
-    NODES_BY_NAME.put(previous.name, previous);
-    RECENT.add(previous);
-    if (RECENT.size() > 1000) {
-      RECENT.removeFirst();
+    List<String> javac = new ArrayList<>(List.of("-d", folder.toString()));
+    try (Stream<Path> sources = Files.walk(SOURCES)) {
+      sources.map(Path::toString).filter(path -> path.endsWith(".java")).sorted().forEach(javac::add);
     }
-    return bundle;
+    int compiled = ToolProvider.getSystemJavaCompiler()
+        .run(null, null, null, javac.toArray(String[]::new));
+    if (compiled != 0) {
+      return compiled;
+    }
+    String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+    // Everything that the app knows ends up in the dump, so its paths are relative.
+    ProcessBuilder builder = new ProcessBuilder(
+            java, "-Xmx4g", "-Duser.name=app", "-Duser.home=.", "-Djava.io.tmpdir=.",
+            "-Djava.library.path=.", "-Duser.timezone=UTC", "-Duser.language=en", "-Duser.country=US",
+            "-cp", ".", "com.example.notes.NotesApp", megabytes, DUMP)
+        .directory(folder.toFile())
+        .inheritIO();
+    builder.environment().clear();
+    app = builder.start();
+    return 0;
   }
 
-  /** Starts daemon threads that each hold a local object, and waits until all of them hold it. */
-  private static void startThreads() throws InterruptedException {
-    CountDownLatch ready = new CountDownLatch(THREADS);
-    CountDownLatch never = new CountDownLatch(1);
-    for (int i = 0; i < THREADS; i++) {
-      Bundle held = BUNDLES.isEmpty() ? new Bundle() : BUNDLES.get(i % BUNDLES.size());
-      Thread thread = new Thread(() -> {
-        Object[] local = {held, new int[128]};
-        ready.countDown();
-        try {
-          never.await();
-        } catch (InterruptedException e) {
-          throw new IllegalStateException("interrupted while holding " + local.length, e);
+  private static synchronized void move(Path dump, Path file) throws IOException {
+    if (!stopped) {
+      Files.move(dump, file);
+      System.out.println(file);
+    }
+  }
+
+  private static synchronized void stopAndDelete(Path folder) {
+    stopped = true;
+    try {
+      // An app that is writing its dump may not hear the request to stop.
+      if (app != null && app.isAlive()) {
+        app.destroy();
+        if (!app.waitFor(5, TimeUnit.SECONDS)) {
+          app.destroyForcibly().waitFor();
         }
-      }, "holder-" + i);
-      thread.setDaemon(true);
-      thread.start();
+      }
+      try (Stream<Path> paths = Files.walk(folder)) {
+        for (Path path : paths.sorted(Comparator.reverseOrder()).toArray(Path[]::new)) {
+          Files.delete(path);
+        }
+      }
+    } catch (IOException | InterruptedException why) {
+      System.err.println("JvmDump: " + folder + " is left behind: " + why);
     }
-    ready.await();
   }
 }
