@@ -221,3 +221,32 @@ test "lists that share an array each show the part that they use" {
     assert answers == expected
     assert answers[4][0].ends_with("is not a size")
 }
+
+test "the class name of listeners is read from the file once" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class(ARRAY_LIST, OBJECT, [("elementData", REFERENCE), ("size", INT)])
+    let _ = sample.class("android.animation.Animator", OBJECT, [("mListeners", REFERENCE)])
+    let _ = sample.class("p.Listener", OBJECT, [])
+    let first = sample.instance("p.Listener", [])
+    let second = sample.instance("p.Listener", [])
+    let numbers = sample.primitive_array(INT, 0, [])
+    let flags = sample.primitive_array(BOOLEAN, 0, [])
+    let elements = sample.object_array(OBJECT, [first, numbers, second, flags, first])
+    let list = sample.instance(ARRAY_LIST, [("elementData", elements), ("size", 5)])
+    let animators = [sample.instance("android.animation.Animator", [("mListeners", list)]) for _ in 0..2]
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let inspector = ObjectInspector.new(mut dump, [])?
+        // The name of the class of animators is read once too.
+        let names_len = "android.animation.Animatorp.Listener".len()
+        for id in animators {
+            assert inspector.lines_about(mut dump, id)? == [
+                "mListeners[0] = p.Listener", "mListeners[1] = int[]", "mListeners[2] = p.Listener"
+                "mListeners[3] = boolean[]", "mListeners[4] = p.Listener"
+            ]
+            assert dump.text_len_read == names_len
+        }
+    }
+}
