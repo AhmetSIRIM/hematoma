@@ -1,0 +1,79 @@
+namespace report
+
+const REFERENCE: u8 = 2
+const BOOLEAN: u8 = 4
+const LONG: u8 = 11
+
+const OBJECT: str = "java.lang.Object"
+const ACTIVITY: str = "android.app.Activity"
+const APPLICATION: str = "android.app.Application"
+const KEYED: str = "leakcanary.KeyedWeakReference"
+
+/// A dump with an activity, `p.Main`, an application, `p.App`, which never leaks, and `p.Pair`, about
+/// which nothing is known. Each of them has a field `next`.
+fn app_sample() -> heap.SampleHeap {
+    let sample = paths.phone_sample(4)
+    let _ = sample.class("android.content.ContextWrapper", OBJECT, [("mBase", REFERENCE)])
+    let _ = sample.class(ACTIVITY, "android.content.ContextWrapper", [("mDestroyed", BOOLEAN)])
+    let _ = sample.class("p.Main", ACTIVITY, [("next", REFERENCE)])
+    let _ = sample.class(APPLICATION, "android.content.ContextWrapper", [])
+    let _ = sample.class("p.App", APPLICATION, [("next", REFERENCE)])
+    let _ = sample.class("p.Node", OBJECT, [("next", REFERENCE)])
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class("java.lang.ref.WeakReference", "java.lang.ref.Reference", [])
+    let _ = sample.class_with_statics(KEYED, "java.lang.ref.WeakReference", [("key", REFERENCE), ("description", REFERENCE), ("watchUptimeMillis", LONG), ("retainedUptimeMillis", LONG)], [("heapDumpUptimeMillis", LONG, 50)])
+    sample
+}
+
+fn activity(mut sample: heap.SampleHeap, is_destroyed: bool, next: u64) -> u64 {
+    sample.instance("p.Main", [("mDestroyed", if is_destroyed { 1 } else { 0 }), ("next", next)])
+}
+
+/// Makes LeakCanary watch the object, which counts as leaking when it is retained. If not, Shark still
+/// says that it should be gone when it is on the way to a leaking object.
+fn watch(mut sample: heap.SampleHeap, object: u64, why: str, is_retained: bool) {
+    let key = sample.string("the key")
+    let description = sample.string(why)
+    let _ = sample.instance(KEYED, [("referent", object), ("key", key), ("description", description), ("retainedUptimeMillis", if is_retained { 1 } else { 0xffff_ffff_ffff_ffff })])
+}
+
+/// Objects that refer to each other in this order, and the last one to `end`. Gives the first. A
+/// `watched` one is a `p.Node` that should be gone.
+fn chain(mut sample: heap.SampleHeap, classes: Vec<str>, end: u64) -> u64 {
+    let next = end
+    for i in 0..classes.len() {
+        let class = classes[classes.len() - 1 - i].clone()
+        if class == "watched" {
+            next = sample.instance("p.Node", [("next", next)])
+            watch(mut sample, next, "", false)
+        } else {
+            next = sample.instance(class, [("next", next)])
+        }
+    }
+    next
+}
+
+fn analyzed(sample: heap.SampleHeap) -> Analysis fails { std.sys.IoError, heap.HeapError, ReportError } {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        sample.save("a.hprof")?
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        Analysis.of(mut dump)?
+    }
+}
+
+fn text_of(sample: heap.SampleHeap, is_coloured: bool) -> str fails { std.sys.IoError, heap.HeapError, ReportError, std.Malformed } {
+    let analysis = analyzed(sample)?
+    provide { std.sys.Stdio.Capture } {
+        analysis.write_text("a.hprof", is_coloured, MAX_REPORT_LEN)?
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}
+
+fn json_of(sample: heap.SampleHeap) -> str fails { std.sys.IoError, heap.HeapError, ReportError, std.Malformed } {
+    let analysis = analyzed(sample)?
+    provide { std.sys.Stdio.Capture } {
+        analysis.write_json("a.hprof", "1.2.3", MAX_REPORT_LEN)?
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}

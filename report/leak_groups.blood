@@ -1,0 +1,82 @@
+namespace report
+
+/// Traces with the same signature.
+struct Leak {
+    signature: str
+    /// The place of the known library leak in `paths.LeakPaths.matchers`. `None` for a leak of the app.
+    matcher: Option<u32>
+    traces: Vec<TraceEnd>
+    /// The sums over all traces.
+    retained_bytes: u64
+    object_count: u64
+    /// The bytes as Shark adds them up, wrapping around at 32 bits.
+    wrapped_bytes: i32
+}
+
+@derive(Copy)
+struct TraceEnd {
+    /// The step of the leaking object.
+    step: u32
+    /// The greatest retained size of the leaking objects on the path.
+    size: paths.RetainedSize
+}
+
+/// Leaks in the order in which their first traces come.
+struct LeakGroups {
+    leaks: Vec<Leak>
+    priv places: std.SecureMap<str, u32>
+}
+
+pub fn LeakGroups.new() -> LeakGroups needs { std.sys.Random } fails { ReportError } {
+    try { LeakGroups { leaks: [], places: std.SecureMap.new()? } } catch {
+        std.sys.IoError { kind, .. } => fail ReportError.NoRandomNumbers(kind)
+    }
+}
+
+pub fn LeakGroups.add(mut groups: LeakGroups, move signature: str, matcher: Option<u32>, trace: TraceEnd) {
+    let place = groups.places.get_cloned(signature) ?? groups.leaks.len().to_u32()
+    if place.to_u64() == groups.leaks.len() {
+        groups.places.insert(signature.clone(), place)
+        groups.leaks.push(Leak { signature, matcher, traces: [], retained_bytes: 0, object_count: 0, wrapped_bytes: 0 })
+    }
+    let i = place.to_u64()
+    groups.leaks[i].retained_bytes = groups.leaks[i].retained_bytes.saturating_add(trace.size.exact_bytes)
+    groups.leaks[i].object_count += trace.size.count.to_u64()
+    groups.leaks[i].wrapped_bytes = groups.leaks[i].wrapped_bytes.wrapping_add(trace.size.bytes)
+    groups.leaks[i].traces.push(trace)
+}
+
+/// For each step the greatest sizes, each for itself, of the leaking objects up to it.
+struct LeakingSizes {
+    priv largest: Vec<Option<paths.RetainedSize>>
+}
+
+pub fn LeakingSizes.new(steps: [TraceStep], statuses: PathStatuses, sizes: [Option<paths.RetainedSize>]) -> LeakingSizes {
+    let leaking = LeakingSizes { largest: Vec.with_capacity(steps.len()) }
+    for i in 0..steps.len() {
+        let size = Option<paths.RetainedSize>.None
+        if statuses.first_leaking[i] != hprof.NONE {
+            let before = steps[i].before
+            let above = if statuses.first_leaking[i] == i.to_u32() { Option<paths.RetainedSize>.None } else { leaking.largest[before.to_u64()] }
+            size = larger(above, sizes[i])
+        }
+        leaking.largest.push(size)
+    }
+    leaking
+}
+
+/// The size of the trace that ends at this step, whose object is leaking in any case.
+pub fn LeakingSizes.of_trace(leaking: LeakingSizes, end: u32, before: u32, own: Option<paths.RetainedSize>) -> TraceEnd {
+    let above = if before == hprof.NONE { Option<paths.RetainedSize>.None } else { leaking.largest[before.to_u64()] }
+    TraceEnd { step: end, size: larger(above, own) ?? paths.RetainedSize { bytes: 0, exact_bytes: 0, count: 0 } }
+}
+
+priv fn larger(a: Option<paths.RetainedSize>, b: Option<paths.RetainedSize>) -> Option<paths.RetainedSize> {
+    let .Some(first) = a else { return b }
+    let .Some(second) = b else { return a }
+    .Some(paths.RetainedSize {
+        bytes: std.num.max(first.bytes, second.bytes)
+        exact_bytes: std.num.max(first.exact_bytes, second.exact_bytes)
+        count: std.num.max(first.count, second.count)
+    })
+}

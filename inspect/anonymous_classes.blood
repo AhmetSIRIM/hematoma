@@ -64,8 +64,8 @@ pub fn AnonymousClasses.label(mut classes: AnonymousClasses, mut heap: heap.Heap
     }
     match classes.known[class.to_u64()] {
         .NotAskedYet | .NothingToSay => .None
-        .Extends(parent) => .Some("Anonymous subclass of ${heap.class_name(parent)?}")
-        .Implements(interface) => .Some("Anonymous class implementing ${heap.class_name(interface)?}")
+        .Extends(parent) => .Some("Anonymous subclass of ${printed_name(heap.class_name(parent)?)}")
+        .Implements(interface) => .Some("Anonymous class implementing ${printed_name(heap.class_name(interface)?)}")
     }
 }
 

@@ -13,6 +13,17 @@ fn sizes_of(sample: heap.SampleHeap, ids: [u64]) -> Vec<(i32, i32)> fails { std.
     }
 }
 
+/// The bytes without wrapping around.
+fn exact_sizes_of(sample: heap.SampleHeap, ids: [u64]) -> Vec<u64> fails { std.sys.IoError, heap.HeapError } {
+    provide { std.sys.MemFs } {
+        sample.save("a.hprof")?
+        let (dump, paths) = saved_paths(ids)?
+        defer heap.Heap.close(move dump)
+        let objects = [dump.index.objects.find(id) ?? 0 for id in ids]
+        [size.exact_bytes for size in paths.retained_sizes(mut dump, objects)?]
+    }
+}
+
 test "an object retains what only it leads to" {
     let sample = phone_sample(4)
     let shared = item(mut sample)
@@ -86,7 +97,9 @@ test "native memory counts for the object that owns it" {
     native_memory(mut sample, "sun.misc.Cleaner", 0x77770, 5)
     let top = sample.instance("p.Pair", [("a", bitmap), ("b", huge)])
     hold(mut sample, top)
-    assert sizes_of(sample, [top, bitmap, huge])? == [(3 * INSTANCE + 1099, 3), (INSTANCE + 1100, 1), (INSTANCE - 1, 1)]
+    let ids: Vec<u64> = [top, bitmap, huge]
+    assert sizes_of(sample, ids)? == [(3 * INSTANCE + 1099, 3), (INSTANCE + 1100, 1), (INSTANCE - 1, 1)]
+    assert exact_sizes_of(sample, ids)? == [4_294_968_419, 1108, 4_294_967_303]
 }
 
 test "strings and arrays of wrapped values count with all that is inside" {
@@ -108,6 +121,8 @@ test "strings and arrays of wrapped values count with all that is inside" {
         (text_bytes, 1), (INSTANCE + text_bytes, 1), (texts_bytes, 1)
         (INSTANCE + texts_bytes, 1), (12 + 3 * texts_bytes, 1), (8 + class_bytes, 1)
     ]
+    let exact = [size.to_i32() for size in exact_sizes_of(sample, ids)?]
+    assert exact == [size for (size, _) in sizes_of(sample, ids)?]
 }
 
 test "a size that takes long to work out is worked out once" {

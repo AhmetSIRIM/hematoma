@@ -1,6 +1,6 @@
 namespace inspect
 
-/// The names of classes without the packages. Kept because many classes can share one long name.
+/// The names of classes without the packages, as they are printed. Kept because many classes can share one long name.
 struct SimpleNames {
     /// For the index of a text, the place of its name in `names`.
     places: Map<u32, u64>
@@ -31,7 +31,7 @@ priv fn SimpleNames.place(mut names: SimpleNames, mut dump: heap.Heap, class: u3
         return place
     }
     let name: Option<str> = match try dump.class_name(class) {
-        .Ok(full) => .Some(heap.simple_name(full).clone())
+        .Ok(full) => .Some(printed_name(heap.simple_name(full)))
         .Err(.NoName(_)) => .None
         .Err(why) => fail why.clone()
     }

@@ -1,0 +1,32 @@
+namespace heap
+
+test "only control characters are replaced" {
+    let plain = "Übung 漢字 😀 \u{a0}\u{200b} \"~\" \\u001b"
+    assert printable(plain) == plain
+    assert printable("a\nb\tc\rd\u{0}\u{1f}\u{7f}\u{80}\u{9f}") == "a\nb\tc\\u000dd\\u0000\\u001f\\u007f\\u0080\\u009f"
+    assert printable_line("a\nb\tc") == "a\\u000ab\\u0009c"
+}
+
+test "a single character is enough to be found" {
+    let cases: Vec<(str, str)> = [
+        ("a\u{7f}", "a\\u007f"), ("a\u{9b}", "a\\u009b"), ("a\u{1b}", "a\\u001b"), ("a\u{202a}", "a\\u202a"), ("a\u{2069}", "a\\u2069"),
+    ]
+    for (text, shown) in cases {
+        assert printable(text) == shown
+        assert printable_line(text) == shown
+    }
+}
+
+test "characters that turn the direction of a text are replaced" {
+    assert printable("\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}") == "\\u202a\\u202b\\u202c\\u202d\\u202e"
+    assert printable("\u{2066}\u{2067}\u{2068}\u{2069}") == "\\u2066\\u2067\\u2068\\u2069"
+    let plain = "\u{2029}\u{202f}\u{2065}\u{206a}\u{5d0}\u{200f}"
+    assert printable(plain) == plain
+}
+
+test "the width counts units of UTF-16" {
+    assert width("") == 0
+    assert width("abc") == 3
+    assert width("é漢") == 2
+    assert width("😀a") == 3
+}

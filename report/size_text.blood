@@ -1,0 +1,13 @@
+namespace report
+
+/// The size as Shark prints it, such as `211.0 kB`, always with a point. Halves are rounded up, and
+/// sizes below 1000 are not rounded, which includes negative ones.
+pub fn size_text(bytes: i32) -> str {
+    if bytes < 1000 {
+        return "$bytes B"
+    }
+    let size = bytes.to_i64()
+    let (unit, name) = if size < 1_000_000 { (1000i64, "kB") } else if size < 1_000_000_000 { (1_000_000i64, "MB") } else { (1_000_000_000i64, "GB") }
+    let tenths = (size + unit / 20) / (unit / 10)
+    "${tenths / 10}.${tenths % 10} $name"
+}

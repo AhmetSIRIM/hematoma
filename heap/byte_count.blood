@@ -1,0 +1,30 @@
+namespace heap
+
+/// A number of bytes, exact and as Shark counts them.
+@derive(Copy, Eq)
+pub struct ByteCount {
+    /// Never negative. It stops at the largest number instead of wrapping around, because arrays that
+    /// count again and again inside each other can come to any size.
+    pub exact: u64
+    /// The last 32 bits, which Shark takes for a signed number.
+    pub wrapped: u32
+}
+
+pub fn ByteCount.of(bytes: u64) -> ByteCount {
+    ByteCount { exact: bytes, wrapped: bytes.to_u32() }
+}
+
+/// A size that the app wrote down itself. A negative one takes nothing away from the exact number.
+pub fn ByteCount.of_signed(bytes: i64) -> ByteCount {
+    ByteCount { exact: if bytes < 0 { 0 } else { bytes.to_u64() }, wrapped: bytes.to_u32() }
+}
+
+@inline
+pub fn ByteCount.add(mut sum: ByteCount, more: ByteCount) {
+    sum.exact = sum.exact.saturating_add(more.exact)
+    sum.wrapped = sum.wrapped.wrapping_add(more.wrapped)
+}
+
+pub fn ByteCount.times(bytes: ByteCount, count: u32) -> ByteCount {
+    ByteCount { exact: bytes.exact.saturating_mul(count.to_u64()), wrapped: bytes.wrapped.wrapping_mul(count) }
+}

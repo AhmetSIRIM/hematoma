@@ -2,7 +2,8 @@ namespace hematoma
 
 /// Writes the number of leaking objects, and then the id and the class of each, one per line.
 pub fn write_leaking(mut heap: heap.Heap) needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
-    let objects = leaks.find_leaking_objects(mut heap)?
+    let references = leaks.read_keyed_references(mut heap)?
+    let objects = leaks.find_leaking_objects(mut heap, references)?
     let class = ClassNameInUse { name: .None, text: "" }
     // An object without a class name ends the command, and that must come before the first line.
     let checked = Vec.filled(heap.index.texts.len(), false)
@@ -31,13 +32,14 @@ pub fn write_leaking(mut heap: heap.Heap) needs { std.sys.Fs, std.sys.Stdio } fa
 priv struct ClassNameInUse {
     /// The index of the name as the file has it.
     name: Option<u32>
+    /// How it is printed.
     text: str
 }
 
-priv fn ClassNameInUse.switch_to(mut class: ClassNameInUse, mut heap: heap.Heap, object: u32) needs { std.sys.Fs } fails { heap.HeapError } {
-    let name = name_in_file(heap, object)
+priv fn ClassNameInUse.switch_to(mut class: ClassNameInUse, mut dump: heap.Heap, object: u32) needs { std.sys.Fs } fails { heap.HeapError } {
+    let name = name_in_file(dump, object)
     if name.is_none() || name != class.name {
-        class.text = heap.class_name_of(object)?
+        class.text = heap.printable_line(dump.class_name_of(object)?)
         class.name = name
     }
 }

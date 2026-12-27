@@ -28,7 +28,7 @@ fn metadata_in_file() -> Vec<str> needs { std.sys.Fs } fails { heap.HeapError } 
     let dump = heap.Heap.open("a.hprof")?
     defer heap.Heap.close(move dump)
     let references = leaks.read_keyed_references(mut dump)?
-    ["${entry.key}: ${entry.value}" for entry in read_metadata(mut dump, references)?]
+    ["${entry.key}: ${entry.value}" for entry in read_metadata(mut dump, references)?.entries()]
 }
 
 /// Why there is no metadata, or an empty text when there is.
@@ -144,6 +144,31 @@ test "bitmaps count with the native memory that is freed with them" {
     provide { std.sys.MemFs } {
         let lines = metadata(sample)?
         assert lines[10..].to_vec() == ["Bitmap count: 2", "Bitmap total bytes: 1120", "Large bitmap count: 1", "Large bitmap total bytes: 1020"]
+    }
+}
+
+test "the bytes of bitmaps are exact, and the lines of Shark show them in 32 bits" {
+    let sample = device_sample(8)
+    let _ = sample.class(BITMAP, OBJECT, [("mWidth", INT), ("mHeight", INT)])
+    let _ = sample.class("java.lang.ref.Reference", OBJECT, [("referent", REFERENCE)])
+    let _ = sample.class(CLEANER, "java.lang.ref.Reference", [("thunk", REFERENCE)])
+    let _ = sample.class(CLEANER_THUNK, OBJECT, [("this$$0", REFERENCE)])
+    let _ = sample.class(ALLOCATION_REGISTRY, OBJECT, [("size", LONG)])
+    let _ = sample.class(DISPLAY_METRICS, OBJECT, [("widthPixels", INT), ("heightPixels", INT)])
+    let _ = sample.instance(DISPLAY_METRICS, [("widthPixels", 1), ("heightPixels", 1)])
+    // The last size is -5, which no real app has.
+    for size in [3_000_000_000u64, 3_000_000_000, 0xffff_ffff_ffff_fffb] {
+        let bitmap = sample.instance(BITMAP, [("mWidth", 10), ("mHeight", 10)])
+        let registry = sample.instance(ALLOCATION_REGISTRY, [("size", size)])
+        let thunk = sample.instance(CLEANER_THUNK, [("this$$0", registry)])
+        let _ = sample.instance(CLEANER, [("referent", bitmap), ("thunk", thunk)])
+    }
+    provide { std.sys.MemFs } {
+        assert metadata(sample)?[10..].to_vec() == ["Bitmap count: 3", "Bitmap total bytes: 1705032699", "Large bitmap count: 3", "Large bitmap total bytes: 1705032699"]
+        let dump = heap.Heap.open("a.hprof")?
+        defer heap.Heap.close(move dump)
+        let .Some(bitmaps) = read_metadata(mut dump, [])?.bitmaps else { assert false; return }
+        assert (bitmaps.bytes.exact, bitmaps.large_bytes.exact) == (6_000_000_000, 6_000_000_000)
     }
 }
 

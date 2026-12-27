@@ -1,0 +1,34 @@
+namespace report
+
+test "nothing is written of a report that would be too long" {
+    let analysis = analyzed(leaky_app())?
+    // Each format is tried with its exact length and with one byte less.
+    for is_json in [false, true] {
+        let whole = written_within(analysis, is_json, MAX_REPORT_LEN)? ?? ""
+        assert whole.ends_with("\n")
+        // JSON ends with a line break that the limit does not count.
+        let len = if is_json { whole.len() - 1 } else { whole.len() }
+        assert written_within(analysis, is_json, len)? == .Some(whole)
+        assert written_within(analysis, is_json, len - 1)?.is_none()
+    }
+}
+
+/// `None` when the report is too long, and then nothing may be written.
+fn written_within(analysis: Analysis, is_json: bool, limit: u64) -> Option<str> fails { std.sys.IoError, ReportError, std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        let is_too_long = try {
+            if is_json {
+                analysis.write_json("a.hprof", "1.2.3", limit)?
+            } else {
+                analysis.write_text("a.hprof", false, limit)?
+            }
+            false
+        } catch {
+            ReportError.TooLong => true
+            _ => ?
+        }
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert !is_too_long || text.is_empty()
+        if is_too_long { .None } else { .Some(text) }
+    }
+}

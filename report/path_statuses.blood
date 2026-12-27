@@ -1,0 +1,51 @@
+namespace report
+
+/// Where on its path the leak starts, for each step. All paths together are a tree, and these answers
+/// depend only on the steps before, so they are found once for a part that many paths share.
+///
+/// Up to the last object that is not leaking, all objects are in use. From the first leaking one after
+/// it, all should be gone. The references between these two are the suspects.
+struct PathStatuses {
+    /// The last step up to this one that is not leaking, or `hprof.NONE`.
+    last_in_use: Vec<u32>
+    /// The first leaking step up to this one and after `last_in_use`, or `hprof.NONE`.
+    first_leaking: Vec<u32>
+}
+
+pub fn PathStatuses.new(steps: [TraceStep]) -> PathStatuses {
+    let statuses = PathStatuses { last_in_use: Vec.with_capacity(steps.len()), first_leaking: Vec.with_capacity(steps.len()) }
+    for i in 0..steps.len() {
+        let before = steps[i].before
+        let in_use = if before == hprof.NONE { hprof.NONE } else { statuses.last_in_use[before.to_u64()] }
+        let leaking = if before == hprof.NONE { hprof.NONE } else { statuses.first_leaking[before.to_u64()] }
+        match steps[i].notes.status() {
+            .NotLeaking => {
+                in_use = i.to_u32()
+                leaking = hprof.NONE
+            }
+            .Leaking => if leaking == hprof.NONE { leaking = i.to_u32() }
+            .Unknown => {}
+        }
+        statuses.last_in_use.push(in_use)
+        statuses.first_leaking.push(leaking)
+    }
+    statuses
+}
+
+/// The steps that are unknown or leaking on at least one path. Only these have a retained size.
+pub fn PathStatuses.sized_steps(statuses: PathStatuses, steps: [TraceStep], ends: [u32]) -> Vec<bool> {
+    let is_sized = Vec.filled(steps.len(), false)
+    for end in ends {
+        is_sized[end.to_u64()] = true
+        let next = steps[end.to_u64()].before
+        if next == hprof.NONE {
+            continue
+        }
+        let last_in_use = statuses.last_in_use[next.to_u64()]
+        while next != last_in_use && !is_sized[next.to_u64()] {
+            is_sized[next.to_u64()] = true
+            next = steps[next.to_u64()].before
+        }
+    }
+    is_sized
+}

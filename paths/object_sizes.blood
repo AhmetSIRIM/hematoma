@@ -7,7 +7,7 @@ pub struct ObjectSizes {
     wrapper_arrays: WrapperArrays
     /// The whole size of each class, string and array of objects that was asked for. Many
     /// objects can share one that takes long to work out.
-    known: Map<u32, u32>
+    known: Map<u32, heap.ByteCount>
     cleaners: CleanerFields
 }
 
@@ -27,7 +27,7 @@ priv struct CleanerFields {
 @derive(Copy)
 pub struct NativeSize {
     object: u32
-    bytes: u32
+    bytes: heap.ByteCount
 }
 
 priv const CLEANER: str = "sun.misc.Cleaner"
@@ -55,7 +55,7 @@ pub fn ObjectSizes.new(mut heap: heap.Heap) -> ObjectSizes needs { std.sys.Fs } 
 /// The size of an object without native memory.
 @derive(Copy)
 pub struct ObjectSize {
-    own: u32
+    own: heap.ByteCount
     /// The search does not follow the characters of a string and the elements of an array of
     /// wrapped values, so the whole size of `inner` counts here `count` times.
     inner: Option<u32>
@@ -65,11 +65,11 @@ pub struct ObjectSize {
 @inline
 pub fn ObjectSizes.of(mut sizes: ObjectSizes, mut heap: heap.Heap, object: u32) -> ObjectSize needs { std.sys.Fs } fails { heap.HeapError } {
     match heap.index.objects.kind(object) {
-        .Class => ObjectSize { own: heap.class_record_len(object)?.to_u32(), inner: .None, count: 0 }
+        .Class => ObjectSize { own: .of(heap.class_record_len(object)?), inner: .None, count: 0 }
         .PrimitiveArray => ObjectSize { own: array_bytes(mut heap, object)?, inner: .None, count: 0 }
         .Instance => {
             let class = heap.class_of(object)?
-            let size = ObjectSize { own: heap.index.classes.instance_size(class), inner: .None, count: 0 }
+            let size = ObjectSize { own: .of(heap.index.classes.instance_size(class).to_u64()), inner: .None, count: 0 }
             if heap.index.classes.name(class) is .Some(name) && sizes.string_class.contains(name) {
                 if heap.get(object, sizes.string_value)? is .Some(value) {
                     size.inner = heap.target(value)?
@@ -89,10 +89,10 @@ pub fn ObjectSizes.of(mut sizes: ObjectSizes, mut heap: heap.Heap, object: u32) 
     }
 }
 
-/// The size of an object with all that counts for it. The bytes wrap around at 32 bits. A string
-/// can hold another string and so on, so this goes on until an object has nothing inside.
-pub fn ObjectSizes.whole(mut sizes: ObjectSizes, mut heap: heap.Heap, object: u32) -> u32 needs { std.sys.Fs } fails { heap.HeapError } {
-    let bytes: u32 = 0
+/// The size of an object with all that counts for it. A string can hold another string and so on,
+/// so this goes on until an object has nothing inside.
+pub fn ObjectSizes.whole(mut sizes: ObjectSizes, mut heap: heap.Heap, object: u32) -> heap.ByteCount needs { std.sys.Fs } fails { heap.HeapError } {
+    let bytes: heap.ByteCount = .of(0)
     let walked: Vec<(u32, ObjectSize)> = []
     let watch = LoopWatch.from(object)
     let next: Option<u32> = .Some(object)
@@ -109,7 +109,9 @@ pub fn ObjectSizes.whole(mut sizes: ObjectSizes, mut heap: heap.Heap, object: u3
         }
     }
     while (try walked.pop()) is .Ok((current, size)) {
-        bytes = size.own.wrapping_add(size.count.wrapping_mul(bytes))
+        let inside = bytes.times(size.count)
+        bytes = size.own
+        bytes.add(inside)
         // Others are read as quickly as they are found here. An array can hold a long row of nulls.
         let kind = heap.index.objects.kind(current)
         if size.inner.is_some() || kind is .Class || kind is .ObjectArray {
@@ -120,9 +122,9 @@ pub fn ObjectSizes.whole(mut sizes: ObjectSizes, mut heap: heap.Heap, object: u3
 }
 
 @inline
-priv fn array_bytes(mut heap: heap.Heap, array: u32) -> u32 needs { std.sys.Fs } fails { heap.HeapError } {
-    let .Some(elements) = heap.array(array)? else { return 0 }
-    (elements.len * elements.element_type.size(heap.index.header.id_size)).to_u32()
+priv fn array_bytes(mut heap: heap.Heap, array: u32) -> heap.ByteCount needs { std.sys.Fs } fails { heap.HeapError } {
+    let .Some(elements) = heap.array(array)? else { return .of(0) }
+    .of(elements.len * elements.element_type.size(heap.index.header.id_size))
 }
 
 /// The first element that is not null and how many there are of them. Shark takes all of them to be
@@ -171,5 +173,5 @@ pub fn CleanerFields.read(fields: CleanerFields, mut heap: heap.Heap, cleaner: u
     let .Some(size) = heap.get(registry, fields.size)? else { return .None }
     // Shark does not look for the object, and then nothing has this size.
     let .Some(owner) = heap.index.objects.find(referent) else { return .None }
-    .Some(NativeSize { object: owner, bytes: (size.as_long() ?? 0).to_u32() })
+    .Some(NativeSize { object: owner, bytes: .of_signed(size.as_long() ?? 0) })
 }

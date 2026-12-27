@@ -1,0 +1,52 @@
+namespace report
+
+/// Why the text cannot be added.
+fn refusal(mut pool: TextPool, text: str) -> Option<ReportError> {
+    match try pool.add(text) {
+        .Ok(_) => .None
+        .Err(why) => .Some(why.clone())
+    }
+}
+
+test "a text is kept once" {
+    provide { std.sys.Random.Fixed } {
+        let pool = TextPool.new()?
+        assert [pool.add("a")?, pool.add("b")?, pool.add("a")?] == [0u32, 1, 0]
+        assert pool.text(1) == "b"
+        let name = pool.add("p.q.Item")?
+        assert pool.simple_name(name) == "Item"
+        assert pool.simple_name(1) == "b"
+        assert pool.kept_len == 10
+    }
+}
+
+test "a few long texts cannot take all memory, and repeats of one come to an end" {
+    provide { std.sys.Random.Fixed } {
+        let pool = TextPool.new()?
+        pool.count(MAX_REPORT_LEN - 1)?
+        pool.add("a")?
+        assert refusal(mut pool, "a") == .Some(.TooLong)
+
+        let full = TextPool.new()?
+        full.kept_len = MAX_KEPT_LEN - 1
+        full.add("a")?
+        assert refusal(mut full, "a").is_none()
+        assert refusal(mut full, "b") == .Some(.TooMuchText)
+    }
+}
+
+test "a report that would be too long is found out without writing" {
+    let part = " ".repeat(1_048_576)
+    provide { std.sys.Stdio.Capture } {
+        let output = ReportOutput.measuring(MAX_REPORT_LEN)
+        for _ in 0..4096 {
+            output.write(part)?
+        }
+        let is_too_long = try { output.write(" ")?; false } catch {
+            ReportError.TooLong => true
+            _ => ?
+        }
+        assert is_too_long
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+}

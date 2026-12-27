@@ -1,0 +1,118 @@
+namespace report
+
+/// Whether an object should be gone, as far as the object itself tells.
+@derive(Copy, Eq)
+pub enum LeakStatus {
+    NotLeaking
+    Unknown
+    Leaking
+}
+
+/// What the report says about an object, wherever it stands. The texts are numbers of a `TextPool`.
+@derive(Copy)
+struct ObjectNotes {
+    /// Its id in the heap dump.
+    id: u64
+    kind: hprof.ObjectKind
+    class_name: u32
+    /// Where its labels are in `NoteTaker.labels`.
+    labels_from: u32
+    labels_to: u32
+    /// All reasons in one text, or `NO_TEXT` when there is none.
+    leaking: u32
+    not_leaking: u32
+}
+
+/// The status when other objects say nothing about it. A reason not to leak is stronger.
+pub fn ObjectNotes.status(notes: ObjectNotes) -> LeakStatus {
+    if notes.not_leaking != NO_TEXT {
+        .NotLeaking
+    } else if notes.leaking != NO_TEXT {
+        .Leaking
+    } else {
+        .Unknown
+    }
+}
+
+/// Asks the inspectors about each object of the report and keeps what they say.
+struct NoteTaker {
+    inspector: inspect.ObjectInspector
+    pool: TextPool
+    labels: Vec<u32>
+    /// For the index of a class name in the heap dump, its number in the pool.
+    priv class_names: Map<u32, u32>
+    /// The same for the names of fields.
+    priv field_names: Map<u32, u32>
+}
+
+pub fn NoteTaker.new(mut dump: heap.Heap, move references: Vec<leaks.KeyedReference>) -> NoteTaker needs { std.sys.Fs, std.sys.Random } fails { ReportError } {
+    let pool = TextPool.new()?
+    try {
+        NoteTaker { inspector: inspect.ObjectInspector.new(mut dump, move references)?, pool: move pool, labels: [], class_names: Map.new(), field_names: Map.new() }
+    } catch {
+        why => fail ReportError.Unanswerable(why)
+    }
+}
+
+pub fn NoteTaker.take(mut taker: NoteTaker, mut dump: heap.Heap, object: u32) -> ObjectNotes needs { std.sys.Fs } fails { ReportError } {
+    let findings = try { taker.inspector.inspect(mut dump, object)? } catch { why => fail ReportError.Unanswerable(why) }
+    let labels_from = taker.labels.len().to_u32()
+    for label in findings.labels {
+        taker.labels.push(taker.pool.add(label)?)
+    }
+    let kind = dump.index.objects.kind(object)
+    ObjectNotes {
+        id: dump.id(object)
+        kind
+        class_name: if kind is .PrimitiveArray { taker.array_name(mut dump, object)? } else { taker.name_of_class_of(mut dump, object)? }
+        labels_from
+        labels_to: taker.labels.len().to_u32()
+        leaking: taker.joined(findings.leaking_reasons)?
+        not_leaking: taker.joined(findings.not_leaking_reasons)?
+    }
+}
+
+priv fn NoteTaker.joined(mut taker: NoteTaker, reasons: Vec<str>) -> u32 fails { ReportError } {
+    if reasons.is_empty() { NO_TEXT } else { taker.pool.add(std.text.join(reasons, " and "))? }
+}
+
+priv fn NoteTaker.array_name(mut taker: NoteTaker, mut dump: heap.Heap, object: u32) -> u32 needs { std.sys.Fs } fails { ReportError } {
+    let name = try { dump.class_name_of(object)? } catch { why => fail ReportError.Unanswerable(why) }
+    taker.pool.add(name)?
+}
+
+priv fn NoteTaker.name_of_class_of(mut taker: NoteTaker, mut dump: heap.Heap, object: u32) -> u32 needs { std.sys.Fs } fails { ReportError } {
+    let class = try { dump.class_of(object)? } catch { why => fail ReportError.Unanswerable(why) }
+    taker.class_name(mut dump, class)?
+}
+
+/// The name of a class. Many classes can share one, so each is read once.
+pub fn NoteTaker.class_name(mut taker: NoteTaker, mut dump: heap.Heap, class: u32) -> u32 needs { std.sys.Fs } fails { ReportError } {
+    let place = dump.index.classes.name(class)
+    if place is .Some(text) && taker.class_names.get_cloned(text) is .Some(known) {
+        return known
+    }
+    let name = try { dump.class_name(class)? } catch { why => fail ReportError.Unanswerable(why) }
+    let number = taker.pool.add(name)?
+    if place is .Some(text) {
+        taker.class_names.insert(text, number)
+    }
+    number
+}
+
+/// The name of a reference. Many references can go through one field, so its name is read once.
+pub fn NoteTaker.reference_name(mut taker: NoteTaker, mut dump: heap.Heap, reference: paths.PathReference) -> u32 needs { std.sys.Fs } fails { ReportError } {
+    let field = match reference.origin {
+        .InstanceField { name, .. } | .StaticField { name, .. } => Option.Some(name)
+        _ => Option<u32>.None
+    }
+    if field is .Some(text) && taker.field_names.get_cloned(text) is .Some(known) {
+        return known
+    }
+    let name = try { reference.read_name(mut dump)? } catch { why => fail ReportError.Unanswerable(why) }
+    let number = taker.pool.add(name)?
+    if field is .Some(text) {
+        taker.field_names.insert(text, number)
+    }
+    number
+}

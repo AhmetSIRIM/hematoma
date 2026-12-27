@@ -106,8 +106,9 @@ test "an animator of a property prints how it runs" {
     ])
     let _ = sample.class(OBJECT_ANIMATOR, VALUE_ANIMATOR, [("mPropertyName", REFERENCE), ("mProperty", REFERENCE)])
     let _ = sample.class("android.util.Property", OBJECT, [("mName", REFERENCE), ("mType", REFERENCE)])
-    let name = sample.string("alpha")
-    let property = sample.instance("android.util.Property", [("mName", name), ("mType", sample.class_id(OBJECT))])
+    let name = sample.string("al\npha")
+    let odd_type = sample.class("p.Odd\nType", OBJECT, [])
+    let property = sample.instance("android.util.Property", [("mName", name), ("mType", odd_type)])
     let endless = sample.instance(OBJECT_ANIMATOR, [
         ("mPropertyName", name), ("mProperty", property), ("mStarted", 1), ("mDuration", 300), ("mRepeatCount", 0xffff_ffff), ("mRepeatMode", 2)
     ])
@@ -115,9 +116,9 @@ test "an animator of a property prints how it runs" {
     provide { std.sys.MemFs } {
         assert said(sample, endless)? == [
             "mListeners = null"
-            "mPropertyName = alpha"
-            "mProperty.mName = alpha"
-            "mProperty.mType = java.lang.Object"
+            "mPropertyName = al\\u000apha"
+            "mProperty.mName = al\\u000apha"
+            "mProperty.mType = p.Odd\\u000aType"
             "mInitialized = false"
             "mStarted = true"
             "mRunning = false"

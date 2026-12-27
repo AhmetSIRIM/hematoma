@@ -1,9 +1,10 @@
 namespace leaks
 
 /// All objects that Shark considers leaking, in ascending order of their ids as unsigned numbers.
-pub fn find_leaking_objects(mut heap: heap.Heap) -> Vec<u32> needs { std.sys.Fs } fails { heap.HeapError } {
+/// `references` are all references of LeakCanary in the dump, from `read_keyed_references`.
+pub fn find_leaking_objects(mut heap: heap.Heap, references: [KeyedReference]) -> Vec<u32> needs { std.sys.Fs } fails { heap.HeapError } {
     let leaking_ids: Vec<u64> = []
-    for reference in read_keyed_references(mut heap)? {
+    for reference in references {
         if reference.is_retained() && heap.index.objects.find(reference.referent).is_some() && reference.referent != 0 {
             leaking_ids.push(reference.referent)
         }

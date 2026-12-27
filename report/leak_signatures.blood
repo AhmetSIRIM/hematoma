@@ -1,0 +1,42 @@
+namespace report
+
+/// The hashes with which Shark tells whether two traces are the same leak.
+struct LeakSignatures {
+    /// For each step, the hash of all suspect references that lead to it.
+    priv suspects: Vec<std.crypto.Sha1>
+}
+
+pub fn LeakSignatures.new(steps: [TraceStep], statuses: PathStatuses, mut pool: TextPool) -> LeakSignatures fails { ReportError } {
+    let signatures = LeakSignatures { suspects: Vec.with_capacity(steps.len()) }
+    for step in steps {
+        let hash = std.crypto.Sha1.new()
+        if step.holder is .Reference { kind, name, .. } {
+            let before = step.before.to_u64()
+            // A new list of suspects starts at an object in use.
+            if !(steps[before].notes.status() is .NotLeaking) {
+                hash = signatures.suspects[before]
+            }
+            if statuses.first_leaking[before] == hprof.NONE {
+                let class_name = pool.text(steps[before].notes.class_name)
+                let reference_name = generic_name(kind, pool.text(name))
+                hash.update(class_name)
+                hash.update(reference_name)
+                let len = class_name.len() + reference_name.len()
+                pool.count(len)?
+            }
+        }
+        signatures.suspects.push(hash)
+    }
+    signatures
+}
+
+/// The signature of an application leak that ends at this step, in hexadecimal.
+pub fn LeakSignatures.of(signatures: LeakSignatures, end: u32) -> str {
+    let hash = signatures.suspects[end.to_u64()]
+    std.enc.hex_str(hash.finish())
+}
+
+/// The signature of a library leak. All leaks that are known by the same pattern are one.
+pub fn pattern_signature(pattern: str) -> str {
+    std.enc.hex_str(std.crypto.sha1(pattern))
+}

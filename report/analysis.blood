@@ -1,0 +1,85 @@
+namespace report
+
+/// The leaks of a heap dump and all texts about them. Nothing in it needs the file any more, so once
+/// it is there, printing a report can only fail when the output does.
+pub struct Analysis {
+    application_leaks: Vec<Leak>
+    library_leaks: Vec<Leak>
+    unreachable: Vec<ObjectNotes>
+    metadata: inspect.HeapMetadata
+    steps: Vec<TraceStep>
+    statuses: PathStatuses
+    /// For each step that has one.
+    sizes: Vec<Option<paths.RetainedSize>>
+    /// The known library leaks.
+    matchers: Vec<paths.ReferenceMatcher>
+    labels: Vec<u32>
+    pool: TextPool
+}
+
+pub fn Analysis.leaks_in_app(analysis: Analysis) -> u64 {
+    analysis.application_leaks.len()
+}
+
+/// Does all that Shark does for its report.
+pub fn Analysis.of(mut dump: heap.Heap) -> Analysis needs { std.sys.Fs, std.sys.Random } fails { ReportError } {
+    let (metadata, references, found) = try { find_leaks(mut dump)? } catch { why => fail ReportError.Unanswerable(why) }
+    let taker = NoteTaker.new(mut dump, move references)?
+    let unreachable = [taker.take(mut dump, object)? for object in found.unreachable]
+    let steps = read_steps(mut dump, found, mut taker)?
+    let NoteTaker { pool, labels, .. } = move taker
+    let statuses = PathStatuses.new(steps)
+    let signatures = LeakSignatures.new(steps, statuses, mut pool)?
+    let sizes = sizes_of_steps(mut dump, found, steps, statuses)?
+    let leaking_sizes = LeakingSizes.new(steps, statuses, sizes)
+
+    let in_app = LeakGroups.new()?
+    let in_libraries = LeakGroups.new()?
+    let known_as = first_matchers(steps)
+    for end in found.ends {
+        let i = end.to_u64()
+        let trace = leaking_sizes.of_trace(end, steps[i].before, sizes[i])
+        if known_as[i] == hprof.NONE {
+            in_app.add(signatures.of(end), .None, trace)
+        } else {
+            let pattern = "${found.matchers[known_as[i].to_u64()].pattern}"
+            in_libraries.add(pattern_signature(pattern), .Some(known_as[i]), trace)
+        }
+    }
+    let LeakGroups { leaks: application_leaks, .. } = move in_app
+    let LeakGroups { leaks: library_leaks, .. } = move in_libraries
+    let paths.LeakPaths { matchers, .. } = move found
+    Analysis { application_leaks, library_leaks, unreachable, metadata, steps, statuses, sizes, matchers, labels, pool }
+}
+
+/// Shark reads the metadata first, so its failures come before all others.
+priv fn find_leaks(mut dump: heap.Heap) -> (inspect.HeapMetadata, Vec<leaks.KeyedReference>, paths.LeakPaths) needs { std.sys.Fs } fails { heap.HeapError } {
+    let references = leaks.read_keyed_references(mut dump)?
+    let metadata = inspect.read_metadata(mut dump, references)?
+    let leaking = leaks.find_leaking_objects(mut dump, references)?
+    let build = paths.AndroidBuild.read(mut dump)?
+    let found = paths.find_leak_paths(mut dump, leaking, build)?
+    (move metadata, move references, move found)
+}
+
+priv fn sizes_of_steps(mut dump: heap.Heap, found: paths.LeakPaths, steps: [TraceStep], statuses: PathStatuses) -> Vec<Option<paths.RetainedSize>> needs { std.sys.Fs } fails { ReportError } {
+    let is_sized = statuses.sized_steps(steps, found.ends)
+    let sized = [i for i in 0..steps.len() if is_sized[i]]
+    let objects = [found.steps[i].object for i in sized]
+    let retained = try { found.retained_sizes(mut dump, objects)? } catch { why => fail ReportError.Unanswerable(why) }
+    let sizes = Vec.filled(steps.len(), Option<paths.RetainedSize>.None)
+    for i in 0..sized.len() {
+        sizes[sized[i]] = .Some(retained[i])
+    }
+    sizes
+}
+
+/// For each step the first known library leak on the way to it, or `hprof.NONE`.
+priv fn first_matchers(steps: [TraceStep]) -> Vec<u32> {
+    let first: Vec<u32> = Vec.with_capacity(steps.len())
+    for step in steps {
+        let above = if step.before == hprof.NONE { hprof.NONE } else { first[step.before.to_u64()] }
+        first.push(if above == hprof.NONE { step.matcher } else { above })
+    }
+    first
+}

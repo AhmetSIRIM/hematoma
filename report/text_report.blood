@@ -1,0 +1,177 @@
+namespace report
+
+// The texts are those of Shark, under the license in licenses/shark.txt.
+
+const LINE: str = "====================================\n"
+
+/// Writes the report as `shark-cli analyze` prints it, or nothing when it has more than `limit` bytes.
+/// `file_name` takes the place of what Shark says about its own run at the end.
+pub fn Analysis.write_text(analysis: Analysis, file_name: str, is_coloured: bool, limit: u64) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    let measure = ReportOutput.measuring(limit)
+    analysis.write_text_to(mut measure, file_name)?
+    let output = ReportOutput.new(is_coloured)
+    analysis.write_text_to(mut output, file_name)?
+    ReportOutput.finish(move output)?
+}
+
+priv fn Analysis.write_text_to(analysis: Analysis, mut output: ReportOutput, file_name: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    output.write(LINE)?
+    output.write_in(.Title, "HEAP ANALYSIS RESULT")?
+    output.write("\n$LINE")?
+
+    output.write_in(.Title, "${analysis.application_leaks.len()} APPLICATION LEAKS")?
+    output.write("\n\nReferences underlined with \"~~~\" are likely causes.\nLearn more at https://squ.re/leaks.\n")?
+    for leak in analysis.application_leaks {
+        output.write("\n")?
+        analysis.write_leak(mut output, leak)?
+        output.write("\n")?
+    }
+    output.write(LINE)?
+
+    output.write_in(.Title, "${analysis.library_leaks.len()} LIBRARY LEAKS")?
+    output.write("\n\nA Library Leak is a leak caused by a known bug in 3rd party code that you do not have control over.\n")?
+    output.write("See https://square.github.io/leakcanary/fundamentals-how-leakcanary-works/#4-categorizing-leaks\n")?
+    for leak in analysis.library_leaks {
+        output.write("\n")?
+        if leak.matcher is .Some(place) {
+            output.write("Leak pattern: ${analysis.matchers[place.to_u64()].pattern}\n")?
+            output.write("Description: ${analysis.leak_description(place)}\n")?
+        }
+        analysis.write_leak(mut output, leak)?
+        output.write("\n\n")?
+    }
+    output.write(LINE)?
+
+    output.write_in(.Title, "${analysis.unreachable.len()} UNREACHABLE OBJECTS")?
+    output.write("\n\nAn unreachable object is still in memory but LeakCanary could not find a strong reference path\nfrom GC roots.\n")?
+    for notes in analysis.unreachable {
+        output.write("\n")?
+        output.write(heap.printable_line(analysis.pool.text(notes.class_name)))?
+        output.write(" ${kind_name(notes.kind)}")?
+        analysis.write_status(mut output, "\u{200b}  ", .Leaking, analysis.leaking_reason(notes, "This is a leaking object"))?
+        analysis.write_labels(mut output, "\u{200b}  ", notes)?
+        output.write("\n")?
+    }
+    output.write(LINE)?
+
+    output.write_in(.Title, "METADATA")?
+    output.write("\n\nPlease include this in bug reports and Stack Overflow questions.\n\n")?
+    for entry in analysis.metadata.entries() {
+        output.write("${entry.key}: ")?
+        output.write(heap.printable_line(entry.value))?
+        output.write("\n")?
+    }
+    output.write("Heap dump file: ${heap.printable_line(file_name)}\n$LINE")?
+}
+
+priv fn Analysis.write_leak(analysis: Analysis, mut output: ReportOutput, leak: Leak) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    output.write("${leak.wrapped_bytes} bytes retained by leaking objects\n")?
+    if leak.traces.len() > 1 {
+        output.write("Displaying only 1 leak trace out of ${leak.traces.len()} with the same signature\n")?
+    }
+    output.write("Signature: ${leak.signature}\n")?
+    analysis.write_trace(mut output, analysis.trace(leak.traces[0].step))?
+}
+
+priv fn Analysis.write_trace(analysis: Analysis, mut output: ReportOutput, trace: Trace) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    output.write("┬───\n│ GC Root: ")?
+    if analysis.steps[trace.steps[0].to_u64()].holder is .Root(kind) {
+        output.write(root_text(kind))?
+    }
+    output.write("\n│\n")?
+    let last = trace.steps.len() - 1
+    for place in 0..=last {
+        let i = trace.steps[place].to_u64()
+        let step = analysis.steps[i]
+        let margin = if place == last { "\u{200b}     " } else { "│    " }
+        output.write(if place == last { "╰→ " } else { "├─ " })?
+        output.write_in(if place == last { .Title } else { .Plain }, heap.printable_line(analysis.pool.text(step.notes.class_name)))?
+        output.write(" ${kind_name(step.notes.kind)}")?
+        analysis.write_status(mut output, margin, trace.status(place), analysis.reason(trace, place))?
+        if analysis.sizes[i] is .Some(size) {
+            output.write("\n${margin}Retaining ${size_text(size.bytes)} in ${size.count} objects")?
+        }
+        if place < last {
+            let next = analysis.steps[trace.steps[place + 1].to_u64()]
+            if analysis.known_leak(next) is .Some(pattern) {
+                output.write("\n${margin}Library leak match: $pattern")?
+            }
+            analysis.write_labels(mut output, margin, step.notes)?
+            output.write("\n")?
+            analysis.write_reference(mut output, next, trace.is_suspect(place))?
+        } else {
+            analysis.write_labels(mut output, margin, step.notes)?
+        }
+    }
+}
+
+priv fn Analysis.write_status(analysis: Analysis, mut output: ReportOutput, margin: str, status: LeakStatus, reason: str) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    output.write("\n${margin}Leaking: ")?
+    match status {
+        .Unknown => {
+            output.write_in(.Unknown, "UNKNOWN")?
+            return
+        }
+        .NotLeaking => output.write_in(.InUse, "NO")?
+        .Leaking => output.write_in(.Leaking, "YES")?
+    }
+    output.write(" (")?
+    output.write(heap.printable(reason))?
+    output.write(")")?
+}
+
+priv fn Analysis.write_labels(analysis: Analysis, mut output: ReportOutput, margin: str, notes: ObjectNotes) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    for i in notes.labels_from..notes.labels_to {
+        let label = analysis.labels[i.to_u64()]
+        output.write("\n$margin")?
+        output.write(heap.printable(analysis.pool.text(label)))?
+    }
+}
+
+/// The line with the reference that leads to the next step, and the line under it for a suspect.
+priv fn Analysis.write_reference(analysis: Analysis, mut output: ReportOutput, next: TraceStep, is_suspect: bool) needs { std.sys.Stdio } fails { ReportError, std.sys.IoError } {
+    let .Reference { kind, owner, name } = next.holder else { return }
+    let start = if kind is .StaticField { "    ↓ static " } else { "    ↓ " }
+    start.push(heap.printable_line(without_brackets(analysis.pool.simple_name(owner))))
+    let shown = heap.printable_line(analysis.pool.text(name))
+    match kind {
+        .InstanceField | .StaticField => start.push(".")
+        .ArrayEntry => shown = "[$shown]"
+        .Local => shown = "<Java Local>"
+    }
+    output.write("│$start")?
+    output.write_in(if is_suspect { .Suspect } else { .Plain }, shown)?
+    if is_suspect {
+        output.write("\n│${" ".repeat(heap.width(start))}")?
+        output.write_in(.Suspect, "~".repeat(heap.width(shown)))?
+    }
+    output.write("\n")?
+}
+
+/// The name of an array class without the last pair of brackets.
+priv fn without_brackets(name: str) -> view str {
+    if name.ends_with("[]") { name[..name.len() - 2] } else { name }
+}
+
+pub fn kind_name(kind: hprof.ObjectKind) -> str {
+    match kind {
+        .Class => "class"
+        .Instance => "instance"
+        .ObjectArray | .PrimitiveArray => "array"
+    }
+}
+
+pub fn root_text(kind: hprof.RootKind) -> str {
+    match kind {
+        .JniGlobal => "Global variable in native code"
+        .JniLocal => "Local variable in native code"
+        .JavaFrame => "Java local variable"
+        .NativeStack => "Input or output parameters in native code"
+        .StickyClass => "System class"
+        .ThreadBlock => "Thread block"
+        .MonitorUsed => "Monitor (anything that called the wait() or notify() methods, or that is synchronized.)"
+        .ThreadObject => "Thread object"
+        .JniMonitor => "Root JNI monitor"
+        _ => kind.name()
+    }
+}

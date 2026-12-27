@@ -1,0 +1,152 @@
+namespace hematoma
+
+/// A dump of a phone with a fragment that should be gone. A GC root holds it, or nothing does.
+fn fragment_sample(is_held: bool) -> heap.SampleHeap {
+    let sample = paths.phone_sample(4)
+    let _ = sample.class("android.app.Fragment", "java.lang.Object", [("mFragmentManager", 2)])
+    let fragment = sample.instance("android.app.Fragment", [])
+    if is_held {
+        let item = sample.instance("p.Pair", [("a", fragment)])
+        paths.root(mut sample, 0x01, item, 4)
+    }
+    sample
+}
+
+/// The exit code, and what is printed on standard output and standard error.
+fn outcome(sample: heap.SampleHeap, options: Vec<str>, is_terminal: bool, env: std.sys.EnvMap) -> (u8, str, str) fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Fixed(env.clone()), std.sys.Random.Fixed } {
+        std.sys.Stdio.Capture.set_tty(is_terminal)
+        sample.save("a.hprof")?
+        let args: Vec<str> = ["analyze", "a.hprof"]
+        args.append_cloned(options)
+        let code = run(args)
+        (code, std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "the report is printed, and leaks are no failure unless they are asked to be" {
+    let none = std.sys.EnvMap.empty()
+    let cases: Vec<(bool, Vec<str>, u8, str)> = [
+        (true, [], 0, "\n1 APPLICATION LEAKS\n"), (true, ["--fail-on-leaks"], 1, "\n1 APPLICATION LEAKS\n"),
+        (false, ["--fail-on-leaks"], 0, "\n1 UNREACHABLE OBJECTS\n"),
+        (true, ["--json"], 0, "{\"formatVersion\":1,\"hematomaVersion\":\"$VERSION\","), (true, ["--json", "--fail-on-leaks"], 1, "{\"formatVersion\":1,\"hematomaVersion\":\"$VERSION\","),
+    ]
+    for (is_held, options, code, part) in cases {
+        let (got, text, error) = outcome(fragment_sample(is_held), options, false, none)?
+        assert got == code
+        assert text.contains(part)
+        assert error.is_empty()
+    }
+}
+
+test "only leaks of the app count for --fail-on-leaks" {
+    let sample = paths.phone_sample(4)
+    let _ = sample.class("android.app.Fragment", "java.lang.Object", [("mFragmentManager", 2)])
+    let _ = sample.class("android.permission.PermissionControllerManager", "java.lang.Object", [("mContext", 2)])
+    let fragment = sample.instance("android.app.Fragment", [])
+    paths.hold(mut sample, sample.instance("android.permission.PermissionControllerManager", [("mContext", fragment)]))
+    let (code, text, _) = outcome(sample, ["--fail-on-leaks"], false, std.sys.EnvMap.empty())?
+    assert text.contains("\n1 LIBRARY LEAKS\n")
+    assert code == 0
+}
+
+test "colour is for terminals, and NO_COLOR and the option can change that" {
+    let none = std.sys.EnvMap.empty()
+    let no_color = std.sys.EnvMap.from([("NO_COLOR", "1")])?
+    let cases: Vec<(bool, std.sys.EnvMap, Vec<str>, bool)> = [
+        (true, none.clone(), [], true), (false, none.clone(), [], false), (true, no_color.clone(), [], false),
+        (true, std.sys.EnvMap.from([("NO_COLOR", "")])?, [], true),
+        (true, no_color.clone(), ["--color", "always"], true), (false, none.clone(), ["--color=always"], true),
+        (true, none.clone(), ["--color", "never"], false), (true, none.clone(), ["--color=auto"], true),
+        (true, none.clone(), ["--json", "--color=always"], false),
+    ]
+    for (is_terminal, env, options, is_coloured) in cases {
+        let (code, text, _) = outcome(fragment_sample(true), options, is_terminal, env)?
+        assert code == 0
+        assert text.contains("\u{1b}") == is_coloured
+    }
+}
+
+test "a dump that cannot be judged gives one line on standard error only" {
+    let calls: Vec<Vec<str>> = [[], ["--json"], ["--fail-on-leaks"]]
+    for options in calls {
+        let sample = heap.SampleHeap.new(4)
+        let _ = sample.class("p.Item", "java.lang.Object", [])
+        let (code, text, error) = outcome(sample, options, true, std.sys.EnvMap.empty())?
+        assert code == 2
+        assert text.is_empty()
+        assert error == "hematoma: a.hprof: class android.os.Build is not in the heap dump\n"
+    }
+}
+
+/// A disk that is full.
+layer SaboteurStdio: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        0
+    }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {
+        fail std.sys.io_of(std.os.ENOSPC, "<stdout>")
+    }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_text: str) {}
+    fn is_tty(_fd: i32) -> bool {
+        false
+    }
+}
+
+test "output that cannot be written is a failure" {
+    let calls: Vec<Vec<str>> = [["analyze", "a.hprof"], ["analyze", "--json", "a.hprof"], ["leaking", "a.hprof"], ["summary", "a.hprof"], ["--help"]]
+    for args in calls {
+        provide { std.sys.MemFs, SaboteurStdio, std.sys.Env.Empty, std.sys.Random.Fixed } {
+            fragment_sample(true).save("a.hprof")?
+            assert run(args) == 2
+        }
+    }
+}
+
+/// A terminal behind standard output, and a file behind standard error.
+layer StandardOutputIsTerminal: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        0
+    }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_text: str) {}
+    fn is_tty(fd: i32) -> bool {
+        fd == 1
+    }
+}
+
+test "standard output decides about colour" {
+    provide { StandardOutputIsTerminal, std.sys.Env.Empty } {
+        assert is_coloured(.Auto)
+    }
+}
+
+test "the report names the file without its folder" {
+    let formats: Vec<Vec<str>> = [[], ["--json"]]
+    for options in formats {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+            std.sys.Fs.create_dir("logs")?
+            fragment_sample(true).save("logs/a.hprof")?
+            let args: Vec<str> = ["analyze", "logs/a.hprof"]
+            args.append_cloned(options)
+            assert run(args) == 0
+            let text = std.sys.Stdio.Capture.stdout_text()?
+            assert text.contains(if options.is_empty() { "\nHeap dump file: a.hprof\n" } else { "\"heapDumpFile\":\"a.hprof\"" })
+        }
+    }
+}
+
+test "a report that is too long gives one line on standard error only" {
+    let formats: Vec<Vec<str>> = [["analyze", "a.hprof"], ["analyze", "a.hprof", "--json"]]
+    for args in formats {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+            fragment_sample(true).save("a.hprof")?
+            assert run_within(args, 500) == 2
+            assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+            assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: a.hprof: the report would have more than 4294967296 bytes\n"
+            assert run_within(args, 100_000) == 0
+        }
+    }
+}

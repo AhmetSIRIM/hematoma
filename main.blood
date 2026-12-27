@@ -1,39 +1,63 @@
 namespace hematoma
 
-const USAGE: str = "usage: hematoma summary|leaking <file.hprof>"
+const DONE: u8 = 0
+const LEAKS_FOUND: u8 = 1
+const FAILED: u8 = 2
 
-/// Exit codes: 0 when all is well, 1 when a file cannot be read or is damaged, 2 for wrong usage.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     run(std.os.args())
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    if args.len() != 2 || (args[0] != "summary" && args[0] != "leaking") {
-        std.sys.Stdio.eprintln(USAGE)
-        return 2
+/// Does what the arguments ask for and gives the exit code.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    run_within(args, report.MAX_REPORT_LEN)
+}
+
+/// Like `run`, with the most bytes that a report may have.
+fn run_within(args: Vec<str>, limit: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let request = try { read_request(args)? } catch {
+        WrongUsage { message } => return failed("$message (see hematoma --help)")
     }
-    let path = args[1]
-    try {
-        write_answer(args[0], path)?
-        0
-    } catch {
-        std.sys.IoError { kind, .. } => {
-            std.sys.Stdio.eprintln("hematoma: cannot write the answer: $kind")
-            1
+    match request {
+        .Help => try { write_text(HELP)? } catch {
+            std.sys.IoError { kind, .. } => not_written(kind)
         }
-        e => {
-            std.sys.Stdio.eprintln("hematoma: $path: $e")
-            1
+        .Version => try { write_text("hematoma $VERSION\n")? } catch {
+            std.sys.IoError { kind, .. } => not_written(kind)
+        }
+        .Analyze { path, options } => try { analyze(path, options, limit)? } catch {
+            std.sys.IoError { kind, .. } => not_written(kind)
+            why => failed("$path: $why")
+        }
+        .Leaking(path) | .Summary(path) => try { write_list(request, path)? } catch {
+            std.sys.IoError { kind, .. } => not_written(kind)
+            why => failed("$path: $why")
         }
     }
 }
 
-priv fn write_answer(command: str, path: str) needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
+priv fn write_text(text: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(text)?
+    DONE
+}
+
+priv fn write_list(request: Request, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { heap.HeapError, std.sys.IoError } {
     let dump = heap.Heap.open(path)?
     defer heap.Heap.close(move dump)
-    if command == "summary" {
+    if request is .Summary(_) {
         std.sys.Stdio.write_out(summary_of(dump.index))?
     } else {
         write_leaking(mut dump)?
     }
+    DONE
+}
+
+priv fn not_written(kind: std.sys.IoKind) -> u8 needs { std.sys.Stdio } {
+    failed("cannot write the answer: $kind")
+}
+
+/// Paths and names from the heap dump can hold anything, but an error is one line.
+priv fn failed(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hematoma: ${heap.printable_line(message)}")
+    FAILED
 }

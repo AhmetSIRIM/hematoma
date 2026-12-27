@@ -116,10 +116,10 @@ priv fn ComponentInspector.add_context_field(components: ComponentInspector, mut
     if !labels.insert(label) {
         return
     }
-    let text = "${heap.field_name(place)?} instance of ${heap.class_name_of(context)?}"
+    let text = "${printed_name(heap.field_name(place)?)} instance of ${printed_name(heap.class_name_of(context)?)}"
     if wrapped is .Some(class) {
         text.push(if is_activity { ", wrapping activity " } else { ", wrapping " })
-        text.push(heap.class_name(class)?)
+        text.push(printed_name(heap.class_name(class)?))
     }
     if is_activity {
         text.push(" with mDestroyed = ")
@@ -168,7 +168,7 @@ pub fn ComponentInspector.add_context_impl(components: ComponentInspector, mut h
 
 /// Says what the outer context of the inspected `object` is.
 priv fn ComponentInspector.add_outer_context(components: ComponentInspector, mut heap: heap.Heap, object: u32, outer: u32, holder: str, mut findings: FindingsDraft) needs { std.sys.Fs } fails { heap.HeapError } {
-    let text = "$holder.mOuterContext is an instance of ${heap.class_name_of(outer)?}"
+    let text = "$holder.mOuterContext is an instance of ${printed_name(heap.class_name_of(outer)?)}"
     if heap.is_instance_of(outer, components.activity)? {
         let is_destroyed = if heap.get(outer, components.destroyed)? is .Some(value) { value.as_bool() } else { Option<bool>.None }
         match is_destroyed {

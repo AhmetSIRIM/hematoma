@@ -1,0 +1,8 @@
+namespace report
+
+test "a failure says what is wrong" {
+    assert "${ReportError.TooLong}" == "the report would have more than 4294967296 bytes"
+    assert "${ReportError.TooMuchText}" == "the report would have more than 268435456 bytes of different texts"
+    assert "${ReportError.NoRandomNumbers(.Denied)}".starts_with("cannot get random numbers: ")
+    assert "${ReportError.Unanswerable(.NoClassNamed("p.A"))}" == "class p.A is not in the heap dump"
+}

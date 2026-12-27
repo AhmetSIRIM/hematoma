@@ -20,7 +20,7 @@ GC roots: 10
 
 test "the summary counts objects and roots" {
     for id_size in [4u64, 8] {
-        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
             std.sys.Fs.write("a.hprof", hprof.full_dump(id_size).bytes.into_vec())?
             assert run(["summary", "a.hprof"]) == 0
             assert std.sys.Stdio.Capture.stdout_text()?.trim() == FULL_SUMMARY.trim()
@@ -35,7 +35,7 @@ test "leaking objects are listed with their ids and classes" {
     for id in [0x9000_0010u64, 0x20] {
         sample.instance_with_id(id, "android.app.Fragment", [])
     }
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
         sample.save("a.hprof")?
         assert run(["leaking", "a.hprof"]) == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "Leaking objects: 2\n20 android.app.Fragment\n90000010 android.app.Fragment\n"
@@ -68,7 +68,7 @@ test "a long list is written in parts" {
     for _ in 0..20 {
         let _ = sample.instance(name, [])
     }
-    provide { std.sys.MemFs, SmallWrites } {
+    provide { std.sys.MemFs, SmallWrites, std.sys.Env.Empty, std.sys.Random.Fixed } {
         sample.save("a.hprof")?
         assert run(["leaking", "a.hprof"]) == 0
     }
@@ -85,6 +85,18 @@ fn watch(mut sample: heap.SampleHeap, objects: [u64]) {
     }
 }
 
+test "a class name of the list stays on its line and cannot control a terminal" {
+    let sample = heap.SampleHeap.new(4)
+    let _ = sample.class("android.app.Fragment", "java.lang.Object", [("mFragmentManager", 2)])
+    let _ = sample.class("p.\u{1b}[2J\n\u{202e}A", "android.app.Fragment", [])
+    sample.instance_with_id(0x20, "p.\u{1b}[2J\n\u{202e}A", [])
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+        sample.save("a.hprof")?
+        assert run(["leaking", "a.hprof"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Leaking objects: 1\n20 p.\\u001b[2J\\u000a\\u202eA\n"
+    }
+}
+
 test "a primitive array in front of all others has a class name" {
     let sample = heap.SampleHeap.new(4)
     let bytes = sample.primitive_array(8, 1, b"a")
@@ -92,7 +104,7 @@ test "a primitive array in front of all others has a class name" {
     let chars = sample.chars("a")
     watch(mut sample, [bytes, text, chars])
     let lines = ["${heap.hex(bytes)} byte[]", "${heap.hex(text)} java.lang.String", "${heap.hex(chars)} char[]"]
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
         sample.save("a.hprof")?
         assert run(["leaking", "a.hprof"]) == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "Leaking objects: 3\n${lines[0]}\n${lines[1]}\n${lines[2]}\n"
@@ -121,46 +133,82 @@ test "an object without a class name is found before the first line and in littl
         sample.dump.object_array(0x900_000, class_id, [])
         sample.dump.close_segment()
         let reason = if class_id == 0x999 { "the class of object 900000 is not in the heap dump" } else { "class 800000 or one of its fields has no name" }
-        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
             sample.save("a.hprof")?
-            assert run(["leaking", "a.hprof"]) == 1
+            assert run(["leaking", "a.hprof"]) == 2
             assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
             assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: a.hprof: $reason\n"
         }
     }
 }
 
-test "an object that cannot be judged gives one line and exit code 1" {
+test "an object that cannot be judged gives one line and exit code 2" {
     let sample = heap.SampleHeap.new(4)
     let _ = sample.class("android.app.ContextImpl", "java.lang.Object", [("mOuterContext", 2)])
     sample.instance_with_id(0x20, "android.app.ContextImpl", [])
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
         sample.save("a.hprof")?
-        assert run(["leaking", "a.hprof"]) == 1
+        assert run(["leaking", "a.hprof"]) == 2
         assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
         assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: a.hprof: field android.app.ContextImpl.mOuterContext of object 20 is not a reference to an instance\n"
     }
 }
 
-test "wrong usage gives exit code 2" {
-    let calls: Vec<Vec<str>> = [[], ["summary"], ["a.hprof"], ["leaks", "a.hprof"], ["summary", "a.hprof", "b.hprof"]]
-    for args in calls {
-        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+test "wrong usage gives one line and exit code 2" {
+    let calls: Vec<(Vec<str>, str)> = [
+        ([], "no command"), (["a.hprof"], "unknown command a.hprof"), (["leaks", "a.hprof"], "unknown command leaks"),
+        (["summary"], "summary needs one file"), (["analyze", "a.hprof", "b.hprof"], "analyze needs one file"),
+        (["analyze", "--jsonn", "a.hprof"], "unknown option --jsonn"), (["analyze", "-j\n", "a.hprof"], "unknown option -j\\u000a"),
+        (["leaking", "a.hprof", "--json"], "leaking has no option --json"),
+        (["analyze", "a.hprof", "--color"], "--color needs auto, always or never"),
+        (["analyze", "a.hprof", "--color=on"], "--color needs auto, always or never, not on"),
+    ]
+    for (args, message) in calls {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
             assert run(args) == 2
             assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
-            assert std.sys.Stdio.Capture.stderr_text()? == "usage: hematoma summary|leaking <file.hprof>\n"
+            assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: $message (see hematoma --help)\n"
         }
     }
 }
 
-test "a missing or damaged file gives one line and exit code 1" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
-        assert run(["summary", "none.hprof"]) == 1
+test "--help is an answer and not a failure" {
+    let calls: Vec<Vec<str>> = [["--help"], ["analyze", "-h"]]
+    for args in calls {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+            assert run(args) == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.starts_with("usage: hematoma analyze [options] FILE")
+            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        }
+    }
+}
+
+test "--version tells the version in package.blood" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+        assert run(["--version"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "hematoma $VERSION\n"
+        assert run(["analyze", "a.hprof", "--version"]) == 0
+    }
+    provide { std.sys.Host } {
+        assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$VERSION\"")
+    }
+}
+
+test "a file name can look like an option" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+        std.sys.Fs.write("--json", hprof.full_dump(4).bytes.into_vec())?
+        assert run(["summary", "--", "--json"]) == 0
+    }
+}
+
+test "a missing or damaged file gives one line and exit code 2" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+        assert run(["summary", "none.hprof"]) == 2
         assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: none.hprof: cannot read: No such file or directory\n"
     }
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
         std.sys.Fs.write("bad.hprof", hprof.SampleDump.new(3).bytes.into_vec())?
-        assert run(["summary", "bad.hprof"]) == 1
+        assert run(["summary", "bad.hprof"]) == 2
         assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
         assert std.sys.Stdio.Capture.stderr_text()? == "hematoma: bad.hprof: damaged: ids of 3 bytes, expected 4 or 8\n"
     }
@@ -172,8 +220,8 @@ test "a directory, a pipe and a file over 4 GiB are refused" {
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = folder.join("large.hprof")?
         write_empty_file(path, hprof.MAX_FILE_LEN + 1)?
-        provide { std.sys.Stdio.Capture } {
-            assert run(["summary", path]) == 1
+        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+            assert run(["summary", path]) == 2
             assert std.sys.Stdio.Capture.stderr_text()?.contains("too large: 4294967296 bytes")
         }
         // Nothing writes to this pipe, so a plain open would wait forever.
@@ -181,12 +229,12 @@ test "a directory, a pipe and a file over 4 GiB are refused" {
         provide { std.sys.SystemProcess } {
             make_pipe(pipe)?
         }
-        provide { std.sys.Stdio.Capture } {
-            assert run(["summary", pipe]) == 1
+        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+            assert run(["summary", pipe]) == 2
             assert std.sys.Stdio.Capture.stderr_text()?.contains("not a regular file")
         }
-        provide { std.sys.Stdio.Capture } {
-            assert run(["summary", folder.path()]) == 1
+        provide { std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Random.Fixed } {
+            assert run(["summary", folder.path()]) == 2
             assert std.sys.Stdio.Capture.stderr_text()?.contains("not a regular file")
         }
     }

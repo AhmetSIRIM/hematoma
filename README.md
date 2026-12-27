@@ -6,21 +6,77 @@ A command line tool that finds memory leaks in Android heap dumps, written in
 
 ```sh
 blood build -o hematoma
+./hematoma analyze app.hprof   # prints the leaks and what keeps them in memory
 ./hematoma leaking app.hprof   # lists the objects that should be gone
 ./hematoma summary app.hprof   # counts what is in the heap dump
+./hematoma --version           # prints the version
 ```
 
-It does not say yet what keeps a leaking object in memory. The list has the id and the class of each object:
+`analyze` prints the report of LeakCanary: the leaks of the app, the known leaks of Android and libraries, the leaking
+objects that nothing holds, and facts about the app and the device. This is one leak from such a report. The references
+that are likely causes are underlined:
 
 ```
-Leaking objects: 2
+211038 bytes retained by leaking objects
+Signature: 6bf18730720141e9c09162afb4f4a8a228f9e810
+┬───
+│ GC Root: System class
+│
+├─ android.os.AsyncTask class
+│    Leaking: NO (a class is never leaking)
+│    ↓ static AsyncTask.SERIAL_EXECUTOR
+│                       ~~~~~~~~~~~~~~~
+├─ android.os.AsyncTask$SerialExecutor instance
+│    Leaking: UNKNOWN
+│    Retaining 100 B in 3 objects
+│    ↓ AsyncTask$SerialExecutor.mActive
+│                               ~~~~~~~
+├─ android.os.AsyncTask$SerialExecutor$1 instance
+│    Leaking: UNKNOWN
+│    Retaining 16 B in 1 objects
+│    ↓ AsyncTask$SerialExecutor$1.val$r
+│                                 ~~~~~
+├─ android.os.AsyncTask$3 instance
+│    Leaking: UNKNOWN
+│    Retaining 32 B in 1 objects
+│    Anonymous subclass of java.util.concurrent.FutureTask
+│    ↓ AsyncTask$3.this$0
+│                  ~~~~~~
+├─ com.example.leakcanary.MainActivity$2 instance
+│    Leaking: UNKNOWN
+│    Retaining 211.1 kB in 989 objects
+│    Anonymous subclass of android.os.AsyncTask
+│    this$0 instance of com.example.leakcanary.MainActivity with mDestroyed = true
+│    ↓ MainActivity$2.this$0
+│                     ~~~~~~
+╰→ com.example.leakcanary.MainActivity instance
+     Leaking: YES (ObjectWatcher was watching this and Activity#mDestroyed is true)
+     Retaining 211.0 kB in 986 objects
+     key = 0e8d40d7-8302-4493-93d5-962a4c176089
+     mApplication instance of com.example.leakcanary.ExampleApplication
+     mBase instance of android.app.ContextImpl
+```
+
+- `--json` prints the whole result as JSON for other programs. `report/JSON.md` describes each field.
+- `--fail-on-leaks` makes the exit code tell whether the app has leaks, for example on a build server.
+- `--color auto|always|never` sets the colours. By default they are only for terminals, and only when `NO_COLOR` is not
+  set.
+
+`leaking` prints the id and the class of each object, here for the same heap dump. The first one is the leak above:
+
+```
+Leaking objects: 26
 12d368b8 com.example.leakcanary.MainActivity
-12d3a040 android.app.ContextImpl
+12d36b48 com.android.internal.policy.PhoneWindow
+12d36d08 android.app.ContextImpl
+...
 ```
 
-The exit code is 0 when all is well, 1 when the file cannot be read or something in it is broken, and 2 for wrong
-usage. An object that Shark cannot judge, such as a view without a context, stops hematoma too, with a message that
-says what is wrong with it.
+The exit code is 0 when the work is done, with leaks or without. It is 1 only with `--fail-on-leaks`, when the app has
+leaks; library leaks and objects that nothing holds do not count. It is 2 for wrong usage and for any failure, such as a
+file that cannot be read. A failure is one line on standard error, and a report that cannot be made prints nothing on
+standard output. An object that Shark cannot judge, such as a view without a context, stops hematoma too, with a message
+that says what is wrong with it.
 
 ## How it is built
 
@@ -29,12 +85,11 @@ says what is wrong with it.
   needed. The values of static fields are kept in memory.
 - `heap/` reads the objects on top of that index: classes, fields, elements and strings.
 - `leaks/` knows the classes of Android and LeakCanary, and has a table of rules that tell when an object is leaking.
-- `inspect/` tells what a leak report says about an object, such as why it should be gone, and collects facts about
-  the app and the device. No command uses it yet, but `compare/label-probe` prints all of it for the comparison
-  with Shark.
+- `inspect/` tells what a report says about an object, such as why it should be gone, and collects facts about the app
+  and the device.
 - `paths/` finds the shortest path from a GC root to each leaking object, and how much memory the objects on it keep.
-  It has Shark's table of references to ignore and of known leaks in libraries. No command uses it yet, but
-  `compare/probe` prints its paths for the comparison with Shark.
+  It has Shark's table of references to ignore and of known leaks in libraries.
+- `report/` puts the traces with the same cause together and writes the text and the JSON.
 - The folder above them holds the commands.
 
 A heap dump is untrusted input, so every length in it is checked before it is used.
@@ -48,12 +103,23 @@ A heap dump is untrusted input, so every length in it is checked before it is us
 - For a path of many thousands of objects, or strings nested that deep, Shark runs out of stack. `paths/` gives the
   answer.
 
-These hold for `inspect/`:
+These hold for the report of `analyze`:
 
+- It has no statistics of the run, no times and no path of the file, only the name of the file.
+- Control characters from the heap dump, and characters that change the direction of a text, are shown as codes such
+  as `\u001b`. They could otherwise change what a terminal shows. Line breaks and tabs stay, as in Shark, only in
+  three texts that an app can write as it likes: the tag of a fragment, the title of a window, and the description of
+  an object that LeakCanary watches. In all other texts from the heap dump, such as the name of a class, a field or a
+  thread, they are codes too, because they could look like another part of the report. `leaking` shows codes for all
+  of them.
+- Sizes always have a dot, as in `211.0 kB`. In Shark this depends on the language of the computer.
+- When `inspect/` or `paths/` fails for one object, there is no report at all.
+- A report of more than 4 GiB is refused, and so is one with more than 256 MiB of different texts.
+- In the JSON, numbers of bytes are exact. The text shows them in 32 bits like Shark, so a sum of 2 GiB or more can look
+  negative there.
 - For an anonymous class that only implements an interface, Shark asks the Java runtime in which it runs itself, which
   does not know the classes of the app. hematoma reads the interface from the dump, and says nothing when the dump
   does not have it.
-- The metadata has no `Stats`, which tell how Shark read the file.
 
 The rest matters only for dumps that no known runtime writes:
 
@@ -77,5 +143,5 @@ The rest matters only for dumps that no known runtime writes:
 
 ## License
 
-MIT, see `LICENSE`. The rules that tell when an object is leaking, and the table of known references with its descriptions,
-come from Shark, which is under the Apache License 2.0, see `licenses/shark.txt`.
+MIT, see `LICENSE`. The rules that tell when an object is leaking, the table of known references and the texts of the
+report come from Shark, which is under the Apache License 2.0, see `licenses/shark.txt`.
