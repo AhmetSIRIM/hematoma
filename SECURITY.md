@@ -12,4 +12,5 @@ A heap dump can come from a stranger, so these are vulnerabilities, too:
 
 Any other wrong output is a bug and not a vulnerability. Please open an issue for it.
 
-A vulnerability in Blood belongs to its authors. Report it to them, in private if you can.
+hematoma is written in [Blood](https://github.com/anomalyco/blood). Report a vulnerability in Blood itself to its authors, in
+private if you can. If a heap dump can trigger it through hematoma, or if you are not sure, report it here, too.
