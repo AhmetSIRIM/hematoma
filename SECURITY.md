@@ -8,7 +8,8 @@ A heap dump can come from a stranger, so these are vulnerabilities, too:
 
 - A heap dump makes hematoma crash, never end, or take far more memory than its content explains.
 - A heap dump makes hematoma start a program, or read or write files other than the ones named on the command line.
+- Text from a heap dump controls the terminal, because hematoma prints a control character as it is.
 
-Wrong output is a bug and not a vulnerability. Please open an issue for it.
+Any other wrong output is a bug and not a vulnerability. Please open an issue for it.
 
 A vulnerability in Blood belongs to its authors. Report it to them, in private if you can.
